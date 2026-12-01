@@ -11,8 +11,8 @@
 
 #include "gfx_window_manager.h"
 #include "gfx_window_opengl.h"
-#include "gfx_window_sdl_gpu.h"
 #include "gfx_window_dxgi.h"
+#include "gfx_window_sdl_gpu.h"
 #include "gfx_screen_config.h"
 #include "gfx_pc.h"
 #include "gfx_rt64.h"
@@ -31,7 +31,6 @@
 
 static struct GfxWindowBackendAPI *sBackends[GFX_WINDOW_BACKEND_COUNT] = {
     #if defined(_WIN32)
-        [GFX_WINDOW_BACKEND_DIRECTX11] = &gfx_window_dxgi,
         [GFX_WINDOW_BACKEND_RT64] = &gfx_window_dxgi,
         [GFX_WINDOW_BACKEND_DIRECTX12] = &gfx_window_sdl_gpu,
         [GFX_WINDOW_BACKEND_VULKAN] = &gfx_window_sdl_gpu,
@@ -41,7 +40,6 @@ static struct GfxWindowBackendAPI *sBackends[GFX_WINDOW_BACKEND_COUNT] = {
         [GFX_WINDOW_BACKEND_VULKAN] = &gfx_window_sdl_gpu,
     #endif
     [GFX_WINDOW_BACKEND_OPENGL] = &gfx_window_opengl,
-    [GFX_WINDOW_BACKEND_DUMMY] = &gfx_window_dummy,
 };
 
 struct GfxWindowBackendInfo {
@@ -51,7 +49,6 @@ struct GfxWindowBackendInfo {
 
 static const struct GfxWindowBackendInfo sBackendInfo[GFX_WINDOW_BACKEND_COUNT] = {
     #if defined(_WIN32)
-        [GFX_WINDOW_BACKEND_DIRECTX11] = { "DirectX 11", "directx11" },
         [GFX_WINDOW_BACKEND_DIRECTX12] = { "DirectX 12", "directx12" },
         [GFX_WINDOW_BACKEND_RT64] = { "RT64", "rt64" },
         [GFX_WINDOW_BACKEND_VULKAN] = { "Vulkan", "vulkan" },
@@ -61,10 +58,19 @@ static const struct GfxWindowBackendInfo sBackendInfo[GFX_WINDOW_BACKEND_COUNT] 
         [GFX_WINDOW_BACKEND_VULKAN] = { "Vulkan", "vulkan" },
     #endif
     [GFX_WINDOW_BACKEND_OPENGL] = { "OpenGL", "opengl" },
-    [GFX_WINDOW_BACKEND_DUMMY] = { "Headless", "headless" },
 };
 
 static enum GfxWindowBackend sCurrBackend = GFX_WINDOW_BACKEND_DUMMY;
+
+static bool gfx_wm_is_listed_backend(enum GfxWindowBackend backend) {
+    return backend >= 0 && backend < GFX_WINDOW_BACKEND_COUNT;
+}
+
+// the dummy backend sits outside the list, so every lookup goes through here
+static struct GfxWindowBackendAPI *gfx_wm_backend_api(enum GfxWindowBackend backend) {
+    if (!gfx_wm_is_listed_backend(backend)) { return &gfx_window_dummy; }
+    return sBackends[backend];
+}
 
 static SDL_Window *sSdlWindow;
 
@@ -112,7 +118,7 @@ static void gfx_wm_set_fullscreen(void) {
 
     SDL_SyncWindow(sSdlWindow);
 
-    sBackends[sCurrBackend]->set_fullscreen();
+    gfx_wm_backend_api(sCurrBackend)->set_fullscreen();
 }
 
 static void gfx_wm_reset_dimension_and_pos(void) {
@@ -185,15 +191,15 @@ static void gfx_wm_apply_fullscreen_state(void) {
 
 // brings up the window for sCurrBackend and puts it in the state the game expects
 static void gfx_wm_open_window(void) {
-    sBackends[sCurrBackend]->init(sWindowTitle);
+    gfx_wm_backend_api(sCurrBackend)->init(sWindowTitle);
     gfx_wm_apply_fullscreen_state();
     SDL_PumpEvents();
 }
 
 // releases the backend attached to a window, leaving the window itself alive
 static void gfx_wm_detach_backend(enum GfxWindowBackend backend) {
-    if (sBackends[backend]->shutdown) {
-        sBackends[backend]->shutdown();
+    if (gfx_wm_backend_api(backend)->shutdown) {
+        gfx_wm_backend_api(backend)->shutdown();
     }
 }
 
@@ -231,16 +237,17 @@ enum GfxWindowBackend gfx_wm_get_backend(void) {
 }
 
 const char *gfx_wm_get_backend_name(enum GfxWindowBackend backend) {
-    if (backend >= GFX_WINDOW_BACKEND_COUNT) { return "Unknown"; }
+    if (backend == GFX_WINDOW_BACKEND_DUMMY) { return "Headless"; }
+    if (!gfx_wm_is_listed_backend(backend)) { return "Unknown"; }
+    if (backend == GFX_WINDOW_BACKEND_OPENGL && gfx_opengl_api.is_legacy()) { return "OpenGL (Legacy)"; }
     return sBackendInfo[backend].displayName;
 }
 
 enum GfxWindowBackend gfx_wm_get_backend_from_name(const char *name) {
 #if defined(_WIN32)
-    if (!strcasecmp(name, "directx")) { return GFX_WINDOW_BACKEND_DIRECTX11; }
+    if (!strcasecmp(name, "directx")) { return GFX_WINDOW_BACKEND_DIRECTX12; }
 #endif
     for (s32 i = 0; i < GFX_WINDOW_BACKEND_COUNT; i++) {
-        if (i == GFX_WINDOW_BACKEND_DUMMY) { continue; }
         if (!strcasecmp(name, sBackendInfo[i].cliName)) { return (enum GfxWindowBackend)i; }
     }
     return GFX_WINDOW_BACKEND_COUNT;
@@ -260,15 +267,15 @@ bool gfx_wm_is_backend_supported(enum GfxWindowBackend backend) {
 #endif
             return gfx_sdl_gpu_is_backend_supported(backend);
         default:
-            return backend < GFX_WINDOW_BACKEND_COUNT;
+            return gfx_wm_is_listed_backend(backend);
     }
 }
 
 void gfx_wm_switch_backend(enum GfxWindowBackend backend) {
-    if (backend >= GFX_WINDOW_BACKEND_COUNT || backend == sCurrBackend) { return; }
+    if (!gfx_wm_is_listed_backend(backend) || backend == sCurrBackend) { return; }
     if (sCurrBackend == GFX_WINDOW_BACKEND_DUMMY || backend == GFX_WINDOW_BACKEND_DUMMY) { return; }
 
-    if (sBackends[backend] == sBackends[sCurrBackend]) {
+    if (gfx_wm_backend_api(backend) == gfx_wm_backend_api(sCurrBackend)) {
         sCurrBackend = backend;
         return;
     }
@@ -280,7 +287,7 @@ void gfx_wm_switch_backend(enum GfxWindowBackend backend) {
     gfx_wm_detach_backend(sOutgoingBackend);
 
     sCurrBackend = backend;
-    sBackends[sCurrBackend]->init(sWindowTitle);
+    gfx_wm_backend_api(sCurrBackend)->init(sWindowTitle);
 
     if (gfx_wm_set_window_cloaked(sSdlWindow, true)) {
         SDL_ShowWindow(sSdlWindow);
@@ -325,10 +332,10 @@ void gfx_wm_get_dimensions(uint32_t *width, uint32_t *height) {
     if (height) { *height = h; }
 }
 
-static void gfx_wm_onkeydown(int scancode) {
+static void gfx_wm_onkeydown(int scancode, bool repeated) {
     const bool *state = SDL_GetKeyboardState(NULL);
 
-    if ((state[SDL_SCANCODE_LALT] || state[SDL_SCANCODE_RALT]) && state[SDL_SCANCODE_RETURN]) {
+    if (!repeated && (state[SDL_SCANCODE_LALT] || state[SDL_SCANCODE_RALT]) && state[SDL_SCANCODE_RETURN]) {
         configWindow.fullscreen = !configWindow.fullscreen;
         configWindow.settings_changed = true;
         return;
@@ -409,7 +416,7 @@ void gfx_wm_handle_events(void) {
                 if (kb_text_editing) { kb_text_editing((char *)event.edit.text, event.edit.start); }
                 break;
             case SDL_EVENT_KEY_DOWN:
-                gfx_wm_onkeydown(event.key.scancode);
+                gfx_wm_onkeydown(event.key.scancode, event.key.repeat);
                 break;
             case SDL_EVENT_KEY_UP:
                 gfx_wm_onkeyup(event.key.scancode);
@@ -436,14 +443,14 @@ void gfx_wm_handle_events(void) {
                 game_exit();
                 break;
         }
-        sBackends[sCurrBackend]->handle_events(event);
+        gfx_wm_backend_api(sCurrBackend)->handle_events(event);
     }
 
     if (configWindow.settings_changed) {
         gfx_wm_set_fullscreen();
         gfx_wm_reset_dimension_and_pos();
         memset(&event, 0, sizeof(event));
-        sBackends[sCurrBackend]->handle_events(event);
+        gfx_wm_backend_api(sCurrBackend)->handle_events(event);
         configWindow.settings_changed = false;
     }
 }
@@ -464,15 +471,15 @@ void gfx_wm_set_scroll_callback(void (*on_scroll)(float, float)) {
 }
 
 bool gfx_wm_start_frame(void) {
-    return sBackends[sCurrBackend]->start_frame();
+    return gfx_wm_backend_api(sCurrBackend)->start_frame();
 }
 
 void gfx_wm_swap_buffers_begin(void) {
-    sBackends[sCurrBackend]->swap_buffers_begin();
+    gfx_wm_backend_api(sCurrBackend)->swap_buffers_begin();
 }
 
 void gfx_wm_swap_buffers_end(void) {
-    sBackends[sCurrBackend]->swap_buffers_end();
+    gfx_wm_backend_api(sCurrBackend)->swap_buffers_end();
 }
 
 void gfx_wm_delay(u32 ms) {
@@ -480,8 +487,12 @@ void gfx_wm_delay(u32 ms) {
     SDL_Delay(ms);
 }
 
+double gfx_wm_get_time(void) {
+    return gfx_wm_backend_api(sCurrBackend)->get_time();
+}
+
 int gfx_wm_get_max_msaa(void) {
-    return sBackends[sCurrBackend]->get_max_msaa();
+    return gfx_wm_backend_api(sCurrBackend)->get_max_msaa();
 }
 
 void gfx_wm_set_window_title(const char *title) {

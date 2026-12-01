@@ -20,8 +20,8 @@ extern "C" {
 typedef bool (*kb_callback_t)(int code);
 
 enum GfxWindowBackend {
+    GFX_WINDOW_BACKEND_DUMMY = -1,
     #if defined(_WIN32)
-        GFX_WINDOW_BACKEND_DIRECTX11,
         GFX_WINDOW_BACKEND_DIRECTX12,
         GFX_WINDOW_BACKEND_RT64,
         GFX_WINDOW_BACKEND_VULKAN,
@@ -31,7 +31,6 @@ enum GfxWindowBackend {
         GFX_WINDOW_BACKEND_VULKAN,
     #endif
     GFX_WINDOW_BACKEND_OPENGL,
-    GFX_WINDOW_BACKEND_DUMMY,
     GFX_WINDOW_BACKEND_COUNT,
     GFX_WINDOW_BACKEND_MAX = GFX_WINDOW_BACKEND_COUNT - 1,
 };
@@ -43,9 +42,12 @@ struct GfxWindowBackendAPI {
     bool (*start_frame)(void);
     void (*swap_buffers_begin)(void);
     void (*swap_buffers_end)(void);
+    double (*get_time)(void); // For debug
     int  (*get_max_msaa)(void);
     void (*shutdown)(void);
 };
+
+const char *gfx_wm_get_backend_name(enum GfxWindowBackend backend);
 
 void gfx_wm_set_window(SDL_Window *window);
 SDL_Window *gfx_wm_get_window(void);
@@ -68,6 +70,7 @@ void gfx_wm_handle_events(void);
 bool gfx_wm_start_frame(void);
 void gfx_wm_swap_buffers_begin(void);
 void gfx_wm_swap_buffers_end(void);
+double gfx_wm_get_time(void); // For debug
 void gfx_wm_shutdown(void);
 void gfx_wm_start_text_input(void);
 void gfx_wm_stop_text_input(void);

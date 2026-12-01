@@ -26,10 +26,8 @@
 
 #define MAX_UNIFORM_CODE 65536
 
-struct ShaderInput *gShaderInputs = NULL;
-struct ShaderInput *gPostProcessShaderInputs = NULL;
-struct ShaderBinding *gShaderBindings = NULL;
-struct ShaderBinding *gPostProcessShaderBindings = NULL;
+struct ShaderInput gShaderInputs[MAX_SHADER_INPUTS] = { 0 };
+struct ShaderInput gPostProcessShaderInputs[MAX_SHADER_INPUTS] = { 0 };
 
 const char *gDefaultPostProcessVertexShader = ""
     "in vec4 aVtxPos;\n"
@@ -43,29 +41,25 @@ const char *gDefaultPostProcessVertexShader = ""
     "}\n";
 
 const char *gDefaultPostProcessFragmentShader = ""
-    "uniform sampler2D uPassTex;\n"
+    "uniform sampler2D uPassColorTex;\n"
     "in vec4 vVtxPos;\n" // exists for convenience of mods
     "in vec2 vTexCoord;\n"
     "out vec4 fragColor;\n"
     "void main() {\n"
-    "    fragColor = texture(uPassTex, vTexCoord);\n"
+    "    fragColor = texture(uPassColorTex, vTexCoord);\n"
     "}\n";
 
 bool gPostProcessShaderCustomWindowSize = false;
 
 static int sShaderInputCount = 0;
 static int sShaderOutputCount = 0;
-static int sShaderUniformBlockCount = 0;
+static int sShaderSetsBindingCounts[4] = { 0 };
 static bool sShaderInsideCustomUniformBlock = false;
 static bool sShaderHasVersion = false;
 
-bool gUseSdlGpuBindings = false;
-static int sSdlGpuSamplerBinding = 0;
-static int sSdlGpuUniformBinding = 0;
-
 static char sShaderUniformCode[MAX_UNIFORM_CODE] = { 0 };
 
-static const char *defaultUniformBlockName = "DefaultUniformBufferObject";
+static const char *sDefaultUniformBlockName = "DefaultUniformBufferObject";
 
 static void append_str(char *buf, size_t len, const char *str) {
     if (!buf) { return; }
@@ -134,7 +128,7 @@ static const char *shader_item_to_str(uint32_t item, bool with_alpha, bool only_
             case SHADER_COMBINED:
                 return with_alpha ? "texel" : "texel.rgb";
             case SHADER_COMBINEDA:
-                return hint_single_element ? "texel.a" :
+                return hint_single_element ? with_alpha ? "texel.a" : "1.0" :
                     (with_alpha ? "vec4(texel.a, texel.a, texel.a, texel.a)" : "vec3(texel.a, texel.a, texel.a)");
             case SHADER_NOISE:
                 return with_alpha ? "vec4(noise)" : "vec3(noise)";
@@ -547,55 +541,49 @@ char *gfx_get_default_fragment_shader_from_cc(struct ColorCombiner *cc) {
 }
 
 static void gfx_init_shader_inputs() {
-    gShaderInputs = calloc(MAX_SHADER_INPUTS, sizeof(struct ShaderInput));
-    if (!gShaderInputs) {
-        sys_fatal("Failed to allocate shader inputs, ran out of memory!");
-    }
-
-    gPostProcessShaderInputs = calloc(MAX_SHADER_INPUTS, sizeof(struct ShaderInput));
-    if (!gPostProcessShaderInputs) {
-        free(gShaderInputs);
-        gShaderInputs = NULL;
-        sys_fatal("Failed to allocate post process shader inputs, ran out of memory!");
-    }
-
     int cnt = 0;
 
-    snprintf(gShaderInputs[cnt].name, MAX_SHADER_VARIABLE_NAME, "aVtxPos");
+    gShaderInputs[cnt].name = "aVtxPos";
     gShaderInputs[cnt].location = cnt;
     gShaderInputs[cnt].size = 4;
     cnt++;
 
-    snprintf(gShaderInputs[cnt].name, MAX_SHADER_VARIABLE_NAME, "aLocalPos");
+    gShaderInputs[cnt].name = "aLocalPos";
     gShaderInputs[cnt].location = cnt;
     gShaderInputs[cnt].size = 4;
     cnt++;
 
     for (int t = 0; t < 2; t++) {
-        snprintf(gShaderInputs[cnt].name, MAX_SHADER_VARIABLE_NAME, "aTexCoord%d", t);
+        char texCoordName[MAX_SHADER_VARIABLE_NAME];
+        snprintf(texCoordName, MAX_SHADER_VARIABLE_NAME, "aTexCoord%d", t);
+
+        gShaderInputs[cnt].name = strdup(texCoordName);
         gShaderInputs[cnt].location = cnt;
         gShaderInputs[cnt].size = 2;
         ++cnt;
     }
 
-    snprintf(gShaderInputs[cnt].name, MAX_SHADER_VARIABLE_NAME, "aLightMap");
+    gShaderInputs[cnt].name = "aLightMap";
     gShaderInputs[cnt].location = cnt;
     gShaderInputs[cnt].size = 2;
     ++cnt;
 
     for (int i = 0; i < CC_MAX_INPUTS; i++) {
-        snprintf(gShaderInputs[cnt].name, MAX_SHADER_VARIABLE_NAME, "aInput%d", i + 1);
+        char inputName[MAX_SHADER_VARIABLE_NAME];
+        snprintf(inputName, MAX_SHADER_VARIABLE_NAME, "aInput%d", i + 1);
+
+        gShaderInputs[cnt].name = strdup(inputName);
         gShaderInputs[cnt].location = cnt;
         gShaderInputs[cnt].size = 4;
         ++cnt;
     }
 
-    snprintf(gShaderInputs[cnt].name, MAX_SHADER_VARIABLE_NAME, "aNormal");
+    gShaderInputs[cnt].name = "aNormal";
     gShaderInputs[cnt].location = cnt;
     gShaderInputs[cnt].size = 3;
     ++cnt;
 
-    snprintf(gShaderInputs[cnt].name, MAX_SHADER_VARIABLE_NAME, "aBarycentric");
+    gShaderInputs[cnt].name = "aBarycentric";
     gShaderInputs[cnt].location = cnt;
     gShaderInputs[cnt].size = 3;
     ++cnt;
@@ -603,69 +591,19 @@ static void gfx_init_shader_inputs() {
     // post process shader inputs
     cnt = 0;
 
-    snprintf(gPostProcessShaderInputs[cnt].name, MAX_SHADER_VARIABLE_NAME, "aVtxPos");
+    gPostProcessShaderInputs[cnt].name = "aVtxPos";
     gPostProcessShaderInputs[cnt].location = cnt;
     gPostProcessShaderInputs[cnt].size = 4;
     ++cnt;
 
-    snprintf(gPostProcessShaderInputs[cnt].name, MAX_SHADER_VARIABLE_NAME, "aTexCoord");
+    gPostProcessShaderInputs[cnt].name = "aTexCoord";
     gPostProcessShaderInputs[cnt].location = cnt;
     gPostProcessShaderInputs[cnt].size = 2;
     ++cnt;
 }
 
-static void gfx_init_shader_bindings() {
-    gShaderBindings = calloc(MAX_SHADER_BINDINGS, sizeof(struct ShaderBinding));
-    if (!gShaderBindings) {
-        sys_fatal("Failed to allocate shader bindings, ran out of memory!");
-    }
-
-    gPostProcessShaderBindings = calloc(MAX_SHADER_BINDINGS, sizeof(struct ShaderBinding));
-    if (!gPostProcessShaderBindings) {
-        free(gShaderBindings);
-        gShaderBindings = NULL;
-        sys_fatal("Failed to allocate post process shader bindings, ran out of memory!");
-    }
-
-    int cnt = 0;
-
-    for (int t = 0; t < 2; t++) {
-        snprintf(gShaderBindings[cnt].name, MAX_SHADER_VARIABLE_NAME, "uTex%d", t);
-        gShaderBindings[cnt].binding = t;
-        cnt++;
-    }
-
-    snprintf(gShaderBindings[cnt].name, MAX_SHADER_VARIABLE_NAME, "uPassTex");
-    gShaderBindings[cnt].binding = 10;
-    cnt++;
-
-    for (int i = 0; i < MAX_CUSTOM_FRAME_PASSES; i++) {
-        if (cnt >= MAX_SHADER_BINDINGS) { break; }
-        snprintf(gShaderBindings[cnt].name, MAX_SHADER_VARIABLE_NAME, "uPassTex%d", i);
-        gShaderBindings[cnt].binding = 10 + i;
-        cnt++;
-    }
-
-    cnt = 0;
-
-    snprintf(gPostProcessShaderBindings[cnt].name, MAX_SHADER_VARIABLE_NAME, "uPassTex");
-    gPostProcessShaderBindings[cnt].binding = 10;
-    cnt++;
-
-    for (int i = 0; i < MAX_CUSTOM_FRAME_PASSES; i++) {
-        if (cnt >= MAX_SHADER_BINDINGS) { break; }
-        snprintf(gPostProcessShaderBindings[cnt].name, MAX_SHADER_VARIABLE_NAME, "uPassTex%d", i);
-        gPostProcessShaderBindings[cnt].binding = 10 + i;
-        cnt++;
-    }
-}
-
 void gfx_init_shaders() {
-    // The inputs and bindings are global and shared across all backends, so we only need to initialize them once.
-    if (gShaderInputs != NULL) { return; }
-
     gfx_init_shader_inputs();
-    gfx_init_shader_bindings();
 }
 
 static void strip_array_from_name(char *name) {
@@ -675,8 +613,11 @@ static void strip_array_from_name(char *name) {
     }
 }
 
-static bool process_shader_line(struct Shader *shader, struct ShaderInput *referenceInputs, struct ShaderBinding *referenceBindings, char **output, size_t *outputSize, const char *line) {
+static bool process_shader_line(struct Shader *shader, struct ShaderInput *referenceInputs, char **output, size_t *outputSize, const char *line) {
     char qualifier[32] = { 0 }, storageQualifier[32] = { 0 }, type[32] = { 0 }, name[MAX_SHADER_VARIABLE_NAME] = { 0 };
+
+    u8 resourceSet = (shader->stage == SHADER_STAGE_VERTEX) ? 0 : 2;
+    u8 uniformSet  = (shader->stage == SHADER_STAGE_VERTEX) ? 1 : 3;
 
     // parse and update uniform blocks
     // scan brace because sscanf does scanning from left to right and will succeed even if the
@@ -685,12 +626,7 @@ static bool process_shader_line(struct Shader *shader, struct ShaderInput *refer
     if (!sShaderInsideCustomUniformBlock && (sscanf(line, " uniform %127s %c", name, &brace) == 2 || sscanf(line, "uniform %127s %c", name, &brace) == 2) && brace == '{') {
         sShaderInsideCustomUniformBlock = true;
         char layoutLine[128];
-        if (gUseSdlGpuBindings) {
-            snprintf(layoutLine, sizeof(layoutLine), "layout(std140, set = %d, binding = %d) uniform %s {\n",
-                (shader->stage == SHADER_STAGE_VERTEX ? 1 : 3), sSdlGpuUniformBinding++, name);
-        } else {
-            snprintf(layoutLine, sizeof(layoutLine), "layout(std140, set = 0, binding = %d) uniform %s {\n", sShaderUniformBlockCount++, name);
-        }
+        snprintf(layoutLine, sizeof(layoutLine), "layout(std140, set = %d, binding = %d) uniform %s {\n", uniformSet, sShaderSetsBindingCounts[uniformSet]++, name);
         append_and_realloc_str(output, outputSize, layoutLine);
         return true;
     }
@@ -715,7 +651,7 @@ static bool process_shader_line(struct Shader *shader, struct ShaderInput *refer
                 snprintf(layoutLine, sizeof(layoutLine), "layout(location=%d) %s in %s %s", referenceInputs[i].location, qualifier, type, name);
                 append_and_realloc_str(output, outputSize, layoutLine);
                 if (shader) {
-                    snprintf(shader->shaderInputs[sShaderInputCount].name, MAX_SHADER_VARIABLE_NAME, "%s", referenceInputs[i].name);
+                    shader->shaderInputs[sShaderInputCount].name = strdup(referenceInputs[i].name);
                     shader->shaderInputs[sShaderInputCount].location = referenceInputs[i].location;
                     shader->shaderInputs[sShaderInputCount].size = referenceInputs[i].size;
 
@@ -734,7 +670,7 @@ static bool process_shader_line(struct Shader *shader, struct ShaderInput *refer
                 snprintf(layoutLine, sizeof(layoutLine), "layout(location=%d) in %s %s", referenceInputs[i].location, type, name);
                 append_and_realloc_str(output, outputSize, layoutLine);
                 if (shader) {
-                    snprintf(shader->shaderInputs[sShaderInputCount].name, MAX_SHADER_VARIABLE_NAME, "%s", referenceInputs[i].name);
+                    shader->shaderInputs[sShaderInputCount].name = strdup(referenceInputs[i].name);
                     shader->shaderInputs[sShaderInputCount].location = referenceInputs[i].location;
                     shader->shaderInputs[sShaderInputCount].size = referenceInputs[i].size;
 
@@ -750,7 +686,7 @@ static bool process_shader_line(struct Shader *shader, struct ShaderInput *refer
         strip_array_from_name(name);
         // add name to our shader outputs
         if (shader) {
-            snprintf(shader->shaderOutputs[sShaderOutputCount].name, MAX_SHADER_VARIABLE_NAME, "%s", name);
+            shader->shaderOutputs[sShaderOutputCount].name = strdup(name);
             shader->shaderOutputs[sShaderOutputCount].location = sShaderOutputCount;
         }
         char layoutLine[sizeof(type) + MAX_SHADER_VARIABLE_NAME + 64];
@@ -764,7 +700,7 @@ static bool process_shader_line(struct Shader *shader, struct ShaderInput *refer
         strip_array_from_name(name);
         // add name to our shader outputs
         if (shader) {
-            snprintf(shader->shaderOutputs[sShaderOutputCount].name, MAX_SHADER_VARIABLE_NAME, "%s", name);
+            shader->shaderOutputs[sShaderOutputCount].name = strdup(name);
             shader->shaderOutputs[sShaderOutputCount].location = sShaderOutputCount;
         }
         char layoutLine[sizeof(type) + MAX_SHADER_VARIABLE_NAME + 64];
@@ -778,24 +714,10 @@ static bool process_shader_line(struct Shader *shader, struct ShaderInput *refer
     if (sscanf(line, " uniform %31s %31[^; \t\n]", type, name) == 2 || sscanf(line, "uniform %31s %31[^; \t\n]", type, name) == 2) {
         if (strncmp(type, "sampler", 7) == 0 || strncmp(type, "image", 5) == 0) {
             strip_array_from_name(name);
-            for (int i = 0; i < MAX_SHADER_BINDINGS; i++) {
-                if (referenceBindings[i].name[0] != '\0' && strcmp(referenceBindings[i].name, name) == 0) {
-                    char layoutLine[sizeof(type) + MAX_SHADER_VARIABLE_NAME + 64];
-                    if (gUseSdlGpuBindings) {
-                        int sdlSlot = sSdlGpuSamplerBinding++;
-                        int engineSlot = referenceBindings[i].binding;
-                        if (engineSlot >= 0 && engineSlot < MAX_SHADER_BINDINGS) {
-                            shader->sdlGpuSamplerSlots[engineSlot] = (u8)sdlSlot;
-                        }
-                        snprintf(layoutLine, sizeof(layoutLine), "layout(set=%d, binding=%d) uniform %s %s",
-                            (shader->stage == SHADER_STAGE_VERTEX ? 0 : 2), sdlSlot, type, name);
-                    } else {
-                        snprintf(layoutLine, sizeof(layoutLine), "layout(binding=%d) uniform %s %s", referenceBindings[i].binding, type, name);
-                    }
-                    append_and_realloc_str(output, outputSize, layoutLine);
-                    return true;
-                }
-            }
+            char layoutLine[sizeof(type) + MAX_SHADER_VARIABLE_NAME + 64];
+            snprintf(layoutLine, sizeof(layoutLine), "layout(set = %d, binding = %d) uniform %s %s", resourceSet, sShaderSetsBindingCounts[resourceSet]++, type, name);
+            append_and_realloc_str(output, outputSize, layoutLine);
+            return true;
         } else {
             // add uniform to uniform code for inserting into default uniform block
             char uniformLine[sizeof(type) + MAX_SHADER_VARIABLE_NAME + 64];
@@ -821,12 +743,8 @@ static bool process_shader_line(struct Shader *shader, struct ShaderInput *refer
     return true;
 }
 
-static void gfx_sanitize_shader(struct Shader *shader, struct ShaderInput *referenceInputs, struct ShaderBinding *referenceBindings, char **shaderCode) {
+static void gfx_sanitize_shader(struct Shader *shader, struct ShaderInput *referenceInputs, char **shaderCode) {
     if (!shaderCode || !*shaderCode) { return; }
-
-    sSdlGpuSamplerBinding = 0;
-    sSdlGpuUniformBinding = 0;
-    memset(shader->sdlGpuSamplerSlots, SAMPLER_SLOT_UNUSED, sizeof(shader->sdlGpuSamplerSlots));
 
     size_t sizeofShaderCode = strlen(*shaderCode) + 1; // +1 for null terminator
 
@@ -847,6 +765,7 @@ static void gfx_sanitize_shader(struct Shader *shader, struct ShaderInput *refer
     sShaderInsideCustomUniformBlock = false;
     sShaderHasVersion = false;
 
+    memset(sShaderSetsBindingCounts, 0, sizeof(sShaderSetsBindingCounts));
     memset(sShaderUniformCode, 0, sizeof(char) * MAX_UNIFORM_CODE);
 
     while (line && *line) {
@@ -854,7 +773,7 @@ static void gfx_sanitize_shader(struct Shader *shader, struct ShaderInput *refer
 
         // if no delimiter was found, process the final line and exit
         if (lineEnd == 0) {
-            process_shader_line(shader, referenceInputs, referenceBindings, &sanitized, &sizeofShaderCode, line);
+            process_shader_line(shader, referenceInputs, &sanitized, &sizeofShaderCode, line);
             break;
         }
 
@@ -863,7 +782,7 @@ static void gfx_sanitize_shader(struct Shader *shader, struct ShaderInput *refer
         *lineEnd = '\0';
 
         // process line
-        if (process_shader_line(shader, referenceInputs, referenceBindings, &sanitized, &sizeofShaderCode, line)) {
+        if (process_shader_line(shader, referenceInputs, &sanitized, &sizeofShaderCode, line)) {
             char delimiterString[2] = { 0 };
             snprintf(delimiterString, sizeof(delimiterString), "%c", delimiter);
             append_and_realloc_str(&sanitized, &sizeofShaderCode, delimiterString);
@@ -904,13 +823,9 @@ static void gfx_sanitize_shader(struct Shader *shader, struct ShaderInput *refer
         append_and_realloc_str(&sanitized, &sizeofShaderCode, "#version 450 core\n");
 
         // append block
+        u8 uniformSet = (shader->stage == SHADER_STAGE_VERTEX ? 1 : 3);
         char defaultUniformBlockString[MAX_SHADER_VARIABLE_NAME + 128];
-        if (gUseSdlGpuBindings) {
-            snprintf(defaultUniformBlockString, sizeof(defaultUniformBlockString), "layout(std140, set = %d, binding = %d) uniform %s {\n",
-                (shader->stage == SHADER_STAGE_VERTEX ? 1 : 3), sSdlGpuUniformBinding++, defaultUniformBlockName);
-        } else {
-            snprintf(defaultUniformBlockString, sizeof(defaultUniformBlockString), "layout(std140, set = 0, binding = %d) uniform %s {\n", sShaderUniformBlockCount++, defaultUniformBlockName);
-        }
+        snprintf(defaultUniformBlockString, sizeof(defaultUniformBlockString), "layout(std140, set = %d, binding = %d) uniform %s {\n", uniformSet, sShaderSetsBindingCounts[uniformSet]++, sDefaultUniformBlockName);
         append_and_realloc_str(&sanitized, &sizeofShaderCode, defaultUniformBlockString);
 
         // append uniform code
@@ -931,12 +846,18 @@ static void gfx_sanitize_shader(struct Shader *shader, struct ShaderInput *refer
     *shaderCode = sanitized;
 }
 
-static bool gfx_sanitize_vertex_shader(struct Shader *shader, struct ShaderInput *referenceInputs, struct ShaderBinding *referenceBindings, char **shaderCode) {
-    gfx_sanitize_shader(shader, referenceInputs, referenceBindings, shaderCode);
+static bool gfx_sanitize_vertex_shader(struct Shader *shader, struct ShaderInput *referenceInputs, char **shaderCode) {
+    gfx_sanitize_shader(shader, referenceInputs, shaderCode);
     // double check we are not missing any inputs, if we are, error out since it can cause
     // issues in certain render apis
     for (int i = 0; i < MAX_SHADER_INPUTS; i++) {
-        if (strncmp(referenceInputs[i].name, shader->shaderInputs[i].name, MAX_SHADER_VARIABLE_NAME) != 0 || referenceInputs[i].location != shader->shaderInputs[i].location) {
+        if ((shader->shaderInputs[i].name == NULL) != (referenceInputs[i].name == NULL)) {
+            LOG_ERROR("Failed to sanitize vertex shader! Mismatch between expected inputs and inputs in the vertex shader! Index is %d, but either the expected output or vertex output is NULL", i);
+            return false;
+        } else if (shader->shaderInputs[i].name == NULL || referenceInputs[i].name == NULL) {
+            continue;
+        }
+        if (strcmp(referenceInputs[i].name, shader->shaderInputs[i].name) != 0 || referenceInputs[i].location != shader->shaderInputs[i].location) {
             // mismatched! tell the shader code this is not a valid shader
             LOG_ERROR("Failed to sanitize vertex shader! Mismatch between expected inputs and inputs in the vertex shader! Index is %d, expected output is %s, vertex output is %s", i, referenceInputs[i].name, shader->shaderInputs[i].name);
             return false;
@@ -945,18 +866,24 @@ static bool gfx_sanitize_vertex_shader(struct Shader *shader, struct ShaderInput
     return true;
 }
 
-static bool gfx_sanitize_fragment_shader(struct Shader *shader, struct ShaderOutput *outputsFromVertexShader, struct ShaderBinding *referenceBindings, char **shaderCode) {
+static bool gfx_sanitize_fragment_shader(struct Shader *shader, struct ShaderOutput *outputsFromVertexShader, char **shaderCode) {
     // convert outputs to inputs for fragment shader
     struct ShaderInput inputs[MAX_SHADER_INPUTS] = { 0 };
     for (int i = 0; i < MAX_SHADER_INPUTS; i++) {
-        strncpy(inputs[i].name, outputsFromVertexShader[i].name, MAX_SHADER_VARIABLE_NAME - 1);
+        inputs[i].name = outputsFromVertexShader[i].name;
         inputs[i].location = outputsFromVertexShader[i].location;
     }
-    gfx_sanitize_shader(shader, inputs, referenceBindings, shaderCode);
+    gfx_sanitize_shader(shader, inputs, shaderCode);
     // double check we are not missing any inputs, if we are, error out since it can cause
     // issues in certain render apis
     for (int i = 0; i < MAX_SHADER_INPUTS; i++) {
-        if (strncmp(inputs[i].name, shader->shaderInputs[i].name, MAX_SHADER_VARIABLE_NAME) != 0 || inputs[i].location != shader->shaderInputs[i].location) {
+        if ((shader->shaderInputs[i].name == NULL) != (inputs[i].name == NULL)) {
+            LOG_ERROR("Failed to sanitize vertex shader! Mismatch between expected inputs and inputs in the vertex shader! Index is %d, but either the vertex output or fragment input is NULL", i);
+            return false;
+        } else if (shader->shaderInputs[i].name == NULL || inputs[i].name == NULL) {
+            continue;
+        }
+        if (strcmp(inputs[i].name, shader->shaderInputs[i].name) != 0 || inputs[i].location != shader->shaderInputs[i].location) {
             // mismatched! tell the shader code this is not a valid shader
             LOG_ERROR("Failed to sanitize fragment shader! Mismatch between vertex outputs and fragment inputs! Index is %d, vertex output is %s, fragment input is %s", i, inputs[i].name, shader->shaderInputs[i].name);
             return false;
@@ -973,12 +900,12 @@ bool gfx_compile_shader_to_spirv(glslang_stage_t stage, const char *shaderCode, 
         return false;
     }
 
-    // target vulkan as it's a bit more stingy then modern opengl
+    // target vulkan as it's a bit more stingy than modern opengl
     const glslang_input_t input = {
         .language = GLSLANG_SOURCE_GLSL,
         .stage = stage,
         .client = GLSLANG_CLIENT_VULKAN,
-        .client_version = GLSLANG_TARGET_VULKAN_1_3,
+        .client_version = GLSLANG_TARGET_VULKAN_1_2,
         .target_language = GLSLANG_TARGET_SPV,
         .target_language_version = GLSLANG_TARGET_SPV_1_5,
         .code = shaderCode450,
@@ -993,7 +920,7 @@ bool gfx_compile_shader_to_spirv(glslang_stage_t stage, const char *shaderCode, 
 
     glslang_shader_t *slangShader = glslang_shader_create(&input);
 
-    SpirVShader spirvShader = {
+    struct SpirVShader spirvShader = {
         .words = NULL,
         .size = 0,
     };
@@ -1063,6 +990,129 @@ bool gfx_compile_shader_to_spirv(glslang_stage_t stage, const char *shaderCode, 
         } \
     } while(0)
 
+static void reflect_uniform_recursive(spvc_compiler compiler, spvc_type type, spvc_type_id baseTypeId, const char *parentPrefix, u32 baseOffset, int blockIndex, struct ShaderUniformBlock *uniformBlock) {
+    u32 memberCount = spvc_type_get_num_member_types(type);
+
+    // iterate through members
+    for (u32 m = 0; m < memberCount; m++) {
+        if (uniformBlock->uniformCount >= MAX_SHADER_UNIFORMS) {
+            LOG_ERROR("Ran out of uniform space inside block %s!\n", uniformBlock->name);
+            return;
+        }
+
+        // grab member name and member type
+        const char *memberName = spvc_compiler_get_member_name(compiler, baseTypeId, m);
+        spvc_type memberType = spvc_compiler_get_type_handle(compiler, spvc_type_get_member_type(type, m));
+
+        // get offset to uniform
+        u32 memberOffset = 0;
+        spvc_compiler_type_struct_member_offset(compiler, type, m, &memberOffset);
+        u32 currentOffset = baseOffset + memberOffset;
+
+        // put together the path to the uniform element
+        char path[MAX_SHADER_VARIABLE_NAME];
+        if (parentPrefix && strlen(parentPrefix) > 0) {
+            snprintf(path, sizeof(path), "%s.%s", parentPrefix, memberName);
+        } else {
+            snprintf(path, sizeof(path), "%s", memberName);
+        }
+
+        // check if we are an array
+        u32 arrayLength = 1;
+        u32 arrayStride = 0;
+        bool isArray = (spvc_type_get_num_array_dimensions(memberType) > 0);
+
+        if (isArray) {
+            // fetch array length and array stride
+            arrayLength = spvc_type_get_array_dimension(memberType, 0);
+            spvc_compiler_type_struct_member_array_stride(compiler, type, m, &arrayStride);
+        }
+
+        spvc_basetype baseType = spvc_type_get_basetype(memberType);
+
+        if (baseType == SPVC_BASETYPE_STRUCT) {
+            // get the inner base type
+            spvc_type_id subBaseTypeId = spvc_type_get_base_type_id(memberType);
+
+            if (isArray) {
+                // iterate through array
+                for (u32 i = 0; i < arrayLength; i++) {
+                    // configure path for array index
+                    char fullPath[MAX_SHADER_VARIABLE_NAME];
+                    snprintf(fullPath, sizeof(fullPath), "%s[%u]", path, i);
+
+                    // get element offset using the current offset + stride of the
+                    // array for our specific index
+                    u32 elementOffset = currentOffset + (i * arrayStride);
+
+                    // scan uniform types in this struct
+                    reflect_uniform_recursive(
+                        compiler, memberType, subBaseTypeId,
+                        fullPath, elementOffset, blockIndex, uniformBlock
+                    );
+                }
+            } else {
+                // scan uniform types in this struct
+                reflect_uniform_recursive(
+                    compiler, memberType, subBaseTypeId,
+                    path, currentOffset, blockIndex, uniformBlock
+                );
+            }
+        } else {
+            // grab sizeof uniform
+            size_t memberSize = 0;
+            spvc_compiler_get_declared_struct_member_size(compiler, type, m, &memberSize);
+
+            // calculate element size using the width (converted to bytes),
+            // the amount of columns, and the vector size
+            u32 width = spvc_type_get_bit_width(memberType) / 8;
+            u32 columns = spvc_type_get_columns(memberType);
+            u32 vectorSize = spvc_type_get_vector_size(memberType);
+            u32 elementSize = width * columns * vectorSize;
+
+            if (isArray) {
+                // iterate through length of array
+                for (u32 i = 0; i < arrayLength; i++) {
+                    if (uniformBlock->uniformCount >= MAX_SHADER_UNIFORMS) {
+                        LOG_ERROR("Ran out of uniform space inside block %s!\n", uniformBlock->name);
+                        return;
+                    }
+
+                    struct ShaderUniform *uniform = &uniformBlock->uniforms[uniformBlock->uniformCount];
+
+                    // configure uniform
+                    char fullPath[MAX_SHADER_VARIABLE_NAME];
+                    snprintf(fullPath, MAX_SHADER_VARIABLE_NAME, "%s[%u]", path, i);
+                    uniform->name = strdup(fullPath);
+                    uniform->baseType = baseType;
+                    uniform->location = currentOffset + (i * arrayStride);
+                    uniform->size = elementSize;
+                    uniform->arrayStride = arrayStride;
+                    uniform->elementSize = elementSize;
+                    uniform->arrayLength = 1;
+                    uniform->blockIndex = blockIndex;
+
+                    uniformBlock->uniformCount++;
+                }
+            } else {
+                // configure uniform
+                struct ShaderUniform *uniform = &uniformBlock->uniforms[uniformBlock->uniformCount];
+
+                uniform->name = strdup(path);
+                uniform->baseType = baseType;
+                uniform->location = currentOffset;
+                uniform->size = memberSize;
+                uniform->arrayStride = 0;
+                uniform->elementSize = elementSize;
+                uniform->arrayLength = 1;
+                uniform->blockIndex = blockIndex;
+
+                uniformBlock->uniformCount++;
+            }
+        }
+    }
+}
+
 static void reflect_shader_data(struct Shader *shader, spvc_context context, spvc_compiler compiler) {
     spvc_resources resources;
     spvc_compiler_create_shader_resources(compiler, &resources);
@@ -1095,7 +1145,7 @@ static void reflect_shader_data(struct Shader *shader, spvc_context context, spv
         }
 
         // see if it's the default global uniform block
-        if (strcmp(blockName, defaultUniformBlockName) == 0) {
+        if (strcmp(blockName, sDefaultUniformBlockName) == 0) {
             block->isGlobalBlock = true;
         } else {
             block->isGlobalBlock = false;
@@ -1109,7 +1159,7 @@ static void reflect_shader_data(struct Shader *shader, spvc_context context, spv
         } else {
             snprintf(uniqueName, sizeof(uniqueName), "_FS_%s", blockName);
         }
-        strncpy(block->name, uniqueName, sizeof(block->name) - 1);
+        block->name = strdup(uniqueName);
 
         spvc_compiler_set_name(compiler, list[i].base_type_id, uniqueName);
 
@@ -1131,12 +1181,6 @@ static void reflect_shader_data(struct Shader *shader, spvc_context context, spv
         }
         memset(block->buffer, 0, block->size);
 
-#ifdef _WIN32
-        if (gRenderApi == &gfx_direct3d11_api) {
-            d3d11_create_buffer_for_block(block);
-        }
-#endif
-
         // bind the buffer in opengl
         if (gRenderApi == &gfx_opengl_api) {
             glGenBuffers(1, &block->glBufferId);
@@ -1148,47 +1192,7 @@ static void reflect_shader_data(struct Shader *shader, spvc_context context, spv
         shader->uniformBlockCount++;
 
         // get uniforms inside block
-        u32 memberCount = spvc_type_get_num_member_types(type);
-        for (u32 m = 0; m < memberCount; m++) {
-            if (block->uniformCount >= MAX_SHADER_UNIFORMS) {
-                printf("Warning: Ran out of uniform space inside block %s!\n", block->name);
-                break;
-            }
-
-            struct ShaderUniform *uniform = &block->uniforms[block->uniformCount];
-
-            const char *memberName = spvc_compiler_get_member_name(compiler, list[i].base_type_id, m);
-
-            size_t memberSize = 0;
-            spvc_compiler_get_declared_struct_member_size(compiler, type, m, &memberSize);
-
-            u32 memberOffset = 0;
-            spvc_compiler_type_struct_member_offset(compiler, type, m, &memberOffset);
-
-            spvc_type memberType = spvc_compiler_get_type_handle(compiler, spvc_type_get_member_type(type, m));
-
-            u32 arrayLength = 1;
-            u32 arrayStride = 0;
-
-            if (spvc_type_get_num_array_dimensions(memberType) > 0) {
-                arrayLength = spvc_type_get_array_dimension(memberType, 0);
-                SPVC_CHECK(spvc_compiler_type_struct_member_array_stride(compiler, type, m, &arrayStride));
-            }
-
-            u32 width = spvc_type_get_bit_width(memberType) / 8;
-            u32 columns = spvc_type_get_columns(memberType);
-            u32 vectorSize = spvc_type_get_vector_size(memberType);
-            u32 elementSize = width * columns * vectorSize;
-
-            strncpy(uniform->name, memberName, MAX_SHADER_VARIABLE_NAME - 1);
-            uniform->location = memberOffset;
-            uniform->size = memberSize;
-            uniform->arrayStride = arrayStride;
-            uniform->elementSize = elementSize;
-            uniform->arrayLength = arrayLength;
-
-            block->uniformCount++;
-        }
+        reflect_uniform_recursive(compiler, type, list[i].base_type_id, "", 0, currentBlockIndex, block);
     }
 
     // reorder uniform blocks so the global block is at the bottom for ease of access
@@ -1204,16 +1208,47 @@ static void reflect_shader_data(struct Shader *shader, spvc_context context, spv
     }
 
     // reflect samplers
-    const spvc_reflected_resource *samplerList;
+    const spvc_reflected_resource *samplerList = NULL;
     size_t samplerCount = 0;
     shader->samplerCount = 0;
 
     if (spvc_resources_get_resource_list_for_type(resources, SPVC_RESOURCE_TYPE_SAMPLED_IMAGE, &samplerList, &samplerCount) == SPVC_SUCCESS) {
-        shader->samplerCount += (int)samplerCount;
-    }
+        for (size_t i = 0; i < samplerCount; i++) {
+            if (shader->samplerCount >= MAX_SHADER_SAMPLERS) {
+                LOG_ERROR("Ran out of space for shader samplers!\n");
+                break;
+            }
 
-    if (spvc_resources_get_resource_list_for_type(resources, SPVC_RESOURCE_TYPE_SEPARATE_SAMPLERS, &samplerList, &samplerCount) == SPVC_SUCCESS) {
-        shader->samplerCount += (int)samplerCount;
+            struct ShaderSampler *sampler = &shader->shaderSamplers[shader->samplerCount];
+
+            // get name of sampler
+            const char *name = samplerList[i].name;
+            if (name == NULL || strlen(name) == 0) {
+                name = spvc_compiler_get_name(compiler, samplerList[i].base_type_id);
+            }
+
+            sampler->name = strdup(name);
+
+            // get binding loc
+            if (spvc_compiler_has_decoration(compiler, samplerList[i].id, SpvDecorationBinding)) {
+                sampler->binding = (int)spvc_compiler_get_decoration(compiler, samplerList[i].id, SpvDecorationBinding);
+            } else {
+                sampler->binding = 0;
+            }
+
+            shader->samplerCount++;
+        }
+
+        // sort samplers by their binding location, lowest to highest
+        for (s32 i = 0; i < shader->samplerCount; i++) {
+            for (s32 j = i + 1; j < shader->samplerCount; j++) {
+                if (shader->shaderSamplers[i].binding > shader->shaderSamplers[j].binding) {
+                    struct ShaderSampler temp = shader->shaderSamplers[i];
+                    shader->shaderSamplers[i] = shader->shaderSamplers[j];
+                    shader->shaderSamplers[j] = temp;
+                }
+            }
+        }
     }
 }
 
@@ -1223,7 +1258,7 @@ void gfx_convert_spirv_to_glsl_410(char **shaderCode, struct Shader *shader) {
     spvc_parsed_ir ir = NULL;
     const char *glsl_code = NULL;
 
-    SpirVShader *spirvShader = &shader->spirVShader;
+    struct SpirVShader *spirvShader = &shader->spirVShader;
 
     SPVC_CHECK(spvc_context_create(&context));
     SPVC_CHECK(spvc_context_parse_spirv(context, spirvShader->words, spirvShader->size, &ir));
@@ -1239,6 +1274,10 @@ void gfx_convert_spirv_to_glsl_410(char **shaderCode, struct Shader *shader) {
     spvc_compiler_options_set_uint(options, SPVC_COMPILER_OPTION_GLSL_VERSION, 410);
     spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_GLSL_ES, false);
     spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_GLSL_ENABLE_420PACK_EXTENSION, false);
+    if (gfx_opengl_api.is_legacy()) {
+        spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_FIXUP_DEPTH_CONVENTION, true);
+        spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_FLIP_VERTEX_Y, true);
+    }
     spvc_compiler_install_compiler_options(compiler, options);
 
     spvc_compiler_compile(compiler, &glsl_code);
@@ -1246,6 +1285,9 @@ void gfx_convert_spirv_to_glsl_410(char **shaderCode, struct Shader *shader) {
     *shaderCode = strdup(glsl_code);
 
     spvc_context_destroy(context);
+
+    free(shader->spirVShader.words);
+    memset(&shader->spirVShader, 0, sizeof(struct SpirVShader));
 }
 
 void gfx_convert_spirv_to_hlsl(char **shaderCode, struct Shader *shader, u32 shaderModel) {
@@ -1254,7 +1296,7 @@ void gfx_convert_spirv_to_hlsl(char **shaderCode, struct Shader *shader, u32 sha
     spvc_parsed_ir ir = NULL;
     const char *hlsl_code = NULL;
 
-    SpirVShader *spirvShader = &shader->spirVShader;
+    struct SpirVShader *spirvShader = &shader->spirVShader;
 
     SPVC_CHECK(spvc_context_create(&context));
     SPVC_CHECK(spvc_context_parse_spirv(context, spirvShader->words, spirvShader->size, &ir));
@@ -1272,6 +1314,9 @@ void gfx_convert_spirv_to_hlsl(char **shaderCode, struct Shader *shader, u32 sha
     *shaderCode = strdup(hlsl_code);
 
     spvc_context_destroy(context);
+
+    free(shader->spirVShader.words);
+    memset(&shader->spirVShader, 0, sizeof(struct SpirVShader));
 }
 
 void gfx_convert_spirv_to_msl(char **shaderCode, struct Shader *shader) {
@@ -1280,7 +1325,7 @@ void gfx_convert_spirv_to_msl(char **shaderCode, struct Shader *shader) {
     spvc_parsed_ir ir = NULL;
     const char *msl_code = NULL;
 
-    SpirVShader *spirvShader = &shader->spirVShader;
+    struct SpirVShader *spirvShader = &shader->spirVShader;
 
     SPVC_CHECK(spvc_context_create(&context));
     SPVC_CHECK(spvc_context_parse_spirv(context, spirvShader->words, spirvShader->size, &ir));
@@ -1305,15 +1350,17 @@ void gfx_convert_spirv_to_msl(char **shaderCode, struct Shader *shader) {
     *shaderCode = strdup(msl_code);
 
     spvc_context_destroy(context);
-    return;
+
+    free(shader->spirVShader.words);
+    memset(&shader->spirVShader, 0, sizeof(struct SpirVShader));
 }
 
-void gfx_reflect_spirv(struct Shader *shader) {
+void gfx_process_spirv(struct Shader *shader) {
     spvc_context context = NULL;
     spvc_compiler compiler = NULL;
     spvc_parsed_ir ir = NULL;
 
-    SpirVShader *spirvShader = &shader->spirVShader;
+    struct SpirVShader *spirvShader = &shader->spirVShader;
 
     SPVC_CHECK(spvc_context_create(&context));
     SPVC_CHECK(spvc_context_parse_spirv(context, spirvShader->words, spirvShader->size, &ir));
@@ -1326,13 +1373,11 @@ void gfx_reflect_spirv(struct Shader *shader) {
 
 #undef SPVC_CHECK
 
-static bool gfx_generate_vertex_and_fragment_shader_no_fallback(struct Shader *vertexShader, struct Shader *fragmentShader, struct ShaderInput *shaderInputs, struct ShaderBinding *shaderBindings, char **vsCode, char **fsCode, bool isCustom)  {
+static bool gfx_generate_vertex_and_fragment_shader_no_fallback(struct Shader *vertexShader, struct Shader *fragmentShader, struct ShaderInput *shaderInputs, char **vsCode, char **fsCode, bool isCustom)  {
     vertexShader->stage = SHADER_STAGE_VERTEX;
     fragmentShader->stage = SHADER_STAGE_FRAGMENT;
 
-    sShaderUniformBlockCount = UNIFORM_BINDING_SLOT_OFFSET;
-
-    if (!gfx_sanitize_vertex_shader(vertexShader, shaderInputs, shaderBindings, vsCode)) {
+    if (!gfx_sanitize_vertex_shader(vertexShader, shaderInputs, vsCode)) {
         if (isCustom) {
             LOG_LUA_LINE("Failed to sanitize vertex shader!");
             return false;
@@ -1342,7 +1387,7 @@ static bool gfx_generate_vertex_and_fragment_shader_no_fallback(struct Shader *v
         }
     }
 
-    if (!gfx_sanitize_fragment_shader(fragmentShader, vertexShader->shaderOutputs, shaderBindings, fsCode)) {
+    if (!gfx_sanitize_fragment_shader(fragmentShader, vertexShader->shaderOutputs, fsCode)) {
         if (isCustom) {
             LOG_LUA_LINE("Failed to sanitize fragment shader!");
             return false;
@@ -1375,14 +1420,14 @@ static bool gfx_generate_vertex_and_fragment_shader_no_fallback(struct Shader *v
     return true;
 }
 
-static bool gfx_generate_vertex_and_fragment_shader(struct Shader *vertexShader, struct Shader *fragmentShader, struct ShaderInput *shaderInputs, struct ShaderBinding *shaderBindings, char *vsCode, char *fsCode, char *fallbackVsCode, char *fallbackFsCode, char **outVertShader, char **outFragShader) {
+static bool gfx_generate_vertex_and_fragment_shader(struct Shader *vertexShader, struct Shader *fragmentShader, struct ShaderInput *shaderInputs, char *vsCode, char *fsCode, char *fallbackVsCode, char *fallbackFsCode, char **outVertShader, char **outFragShader) {
     // clear shader contents
     gfx_destroy_shader_contents(vertexShader);
     gfx_destroy_shader_contents(fragmentShader);
 
     bool isCustom = (strcmp(vsCode, fallbackVsCode) != 0 || strcmp(fsCode, fallbackFsCode) != 0);
 
-    if (!gfx_generate_vertex_and_fragment_shader_no_fallback(vertexShader, fragmentShader, shaderInputs, shaderBindings, &vsCode, &fsCode, isCustom)) {
+    if (!gfx_generate_vertex_and_fragment_shader_no_fallback(vertexShader, fragmentShader, shaderInputs, &vsCode, &fsCode, isCustom)) {
         if (isCustom) {
             // clear shader contents of old garbage data and try again with fallback
             gfx_destroy_shader_contents(vertexShader);
@@ -1395,7 +1440,7 @@ static bool gfx_generate_vertex_and_fragment_shader(struct Shader *vertexShader,
             fsCode = fallbackFsCode;
             fallbackVsCode = NULL;
             fallbackFsCode = NULL;
-            if (!gfx_generate_vertex_and_fragment_shader_no_fallback(vertexShader, fragmentShader, shaderInputs, shaderBindings, &vsCode, &fsCode, false)) {
+            if (!gfx_generate_vertex_and_fragment_shader_no_fallback(vertexShader, fragmentShader, shaderInputs, &vsCode, &fsCode, false)) {
                 sys_fatal("Failed to generate vertex and fragment shader!"); // should technically never be reached
                 return false;
             }
@@ -1459,7 +1504,7 @@ bool gfx_generate_vertex_and_fragment_shader_from_cc(struct Shader *vertexShader
         sys_fatal("Failed to generate vertex and fragment shader, ran out of memory!");
     }
 
-    return gfx_generate_vertex_and_fragment_shader(vertexShader, fragmentShader, gShaderInputs, gShaderBindings, vsShaderCode, fsShaderCode, fallbackVsCode, fallbackFsCode, outVertShader, outFragShader);
+    return gfx_generate_vertex_and_fragment_shader(vertexShader, fragmentShader, gShaderInputs, vsShaderCode, fsShaderCode, fallbackVsCode, fallbackFsCode, outVertShader, outFragShader);
 }
 
 bool gfx_generate_post_process_vertex_and_fragment_shader(struct Shader *vertexShader, struct Shader *fragmentShader, char **outVertShader, char **outFragShader) {
@@ -1489,31 +1534,46 @@ bool gfx_generate_post_process_vertex_and_fragment_shader(struct Shader *vertexS
 
     gPostProcessShaderCustomWindowSize = customVs || customFs;
 
-    return gfx_generate_vertex_and_fragment_shader(vertexShader, fragmentShader, gPostProcessShaderInputs, gPostProcessShaderBindings, vsShaderCode, fsShaderCode, fallbackVsCode, fallbackFsCode, outVertShader, outFragShader);
+    return gfx_generate_vertex_and_fragment_shader(vertexShader, fragmentShader, gPostProcessShaderInputs, vsShaderCode, fsShaderCode, fallbackVsCode, fallbackFsCode, outVertShader, outFragShader);
 }
 
 void gfx_destroy_shader_contents(struct Shader *shader) {
     if (!shader) { return; }
 
+    // cleanup inputs
+    for (int i = 0; i < MAX_SHADER_INPUTS; i++) {
+        struct ShaderInput *input = &shader->shaderInputs[i];
+        free(input->name);
+    }
+
+    // cleanup outputs
+    for (int i = 0; i < MAX_SHADER_OUTPUTS; i++) {
+        struct ShaderOutput *output = &shader->shaderOutputs[i];
+        free(output->name);
+    }
+
     // cleanup uniform blocks
     for (int i = 0; i < shader->uniformBlockCount; i++) {
         struct ShaderUniformBlock *block = &shader->uniformBlocks[i];
-        free(block->buffer);
-        block->buffer = NULL;
-
-#ifdef _WIN32
-        if (gRenderApi == &gfx_direct3d11_api) {
-            ID3D11Buffer_Release(block->dxConstantBuffer);
+        for (int j = 0; j < block->uniformCount; j++) {
+            struct ShaderUniform *uniform = &block->uniforms[j];
+            free(uniform->name);
         }
-#endif
+        free(block->name);
+        free(block->buffer);
 
         if (gRenderApi == &gfx_opengl_api) {
             glDeleteBuffers(1, &block->glBufferId);
         }
     }
 
+    // cleanup samplers
+    for (int i = 0; i < shader->samplerCount; i++) {
+        struct ShaderSampler *sampler = &shader->shaderSamplers[i];
+        free(sampler->name);
+    }
+
     free(shader->spirVShader.words);
-    shader->spirVShader.words = NULL;
 
     memset(shader, 0, sizeof(struct Shader));
 }

@@ -90,12 +90,12 @@ void djui_panel_display_create(struct DjuiBase* caller) {
         sFrameGenCheckbox = djui_checkbox_create(body, DLANG(DISPLAY, FRAME_GENERATION), &configRT64FrameGen, NULL);
         djui_panel_display_update_rt64_visible();
 
-        if (GFX_WINDOW_BACKEND_MAX > 1) {
-            char *gfxBackendChoices[GFX_WINDOW_BACKEND_MAX];
-            for (s32 i = 0; i < GFX_WINDOW_BACKEND_MAX; i++) {
+        if (GFX_WINDOW_BACKEND_COUNT > 1) {
+            char *gfxBackendChoices[GFX_WINDOW_BACKEND_COUNT];
+            for (s32 i = 0; i < GFX_WINDOW_BACKEND_COUNT; i++) {
                 gfxBackendChoices[i] = (char *)gfx_wm_get_backend_name(i);
             }
-            djui_selectionbox_create(body, DLANG(DISPLAY, GRAPHICS_BACKEND), gfxBackendChoices, GFX_WINDOW_BACKEND_MAX, &configGraphicsBackend, djui_panel_display_graphics_backend_change);
+            djui_selectionbox_create(body, DLANG(DISPLAY, GRAPHICS_BACKEND), gfxBackendChoices, GFX_WINDOW_BACKEND_COUNT, &configGraphicsBackend, djui_panel_display_graphics_backend_change);
         }
 
         char* framerateModeChoices[3] = { DLANG(DISPLAY, AUTO), DLANG(DISPLAY, MANUAL), DLANG(DISPLAY, UNCAPPED) };

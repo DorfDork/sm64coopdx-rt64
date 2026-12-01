@@ -223,6 +223,10 @@ void gfx_window_dxgi_release_swap_chain(void) {
     dxgi.swap_chain.Reset();
 }
 
+static double gfx_window_dxgi_get_time(void) {
+    return 0.0;
+}
+
 static int gfx_window_dxgi_get_max_msaa(void) {
     return 0;
 }
@@ -264,6 +268,7 @@ struct GfxWindowBackendAPI gfx_window_dxgi = {
     gfx_window_dxgi_start_frame,
     gfx_window_dxgi_swap_buffers_begin,
     gfx_window_dxgi_swap_buffers_end,
+    gfx_window_dxgi_get_time,
     gfx_window_dxgi_get_max_msaa,
     gfx_window_dxgi_shutdown,
 };

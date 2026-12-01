@@ -151,6 +151,19 @@ constants_hidden = { "__name__": "constants_hidden",
     "interaction.h": [ "INTERACT_UNKNOWN_08" ],
 }
 
+# Enums that rely on an included file to define them fully
+# Format is:
+# - filename
+#   - struct name
+#     - macro name: [ constant position in macro, value position in macro (incremental if omitted) ]
+constants_enums_with_include = {
+    "src/engine/graph_node.h": {
+        "GraphNodeType": {
+            "GRAPH_NODE_TYPE": [1,2],
+        }
+    },
+}
+
 #############
 # FUNCTIONS #
 #############
@@ -402,7 +415,7 @@ structs_excluded = [
 
 # For each struct, expose only these fields
 structs_fields_whitelist = { "__name__": "structs_fields_whitelist",
-    "FramePass": [ "width", "height", "drawWorldGeometry", "clearColor", "passFilter" ],
+    "FramePass": [ "width", "height", "drawWorldGeometry", "clearColor", "passFilter", "colorTexture", "depthTexture" ],
 }
 
 # For each struct, do not expose these fields
@@ -498,6 +511,7 @@ structs_fields_immutable = {
     "FirstPersonCamera": [ "enabled" ],
     "ModAudio": [ "flags" ],
     "Gfx": [ "w0", "w1" ], # to protect from invalid type conversions
+    "FramePass": [ "colorTexture", "depthTexture" ],
     "DialogEntry": [ "unused", "linesPerBox", "leftOffset", "width", "str", "text", "replaced"],
     "ModFsFile": [ "*" ],
     "ModFs": [ "*" ],

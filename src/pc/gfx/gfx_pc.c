@@ -118,6 +118,7 @@ static struct RenderingState {
     ALIGNED16 Mat4 v_matrix;
     ALIGNED16 Mat4 p_matrix;
     u32 x_adjust_4by3;
+    u32 y_adjust_4by3;
     const Gfx *materialDisplayList;
     bool textureGenEnabled;
     float textureGenU[4];
@@ -164,12 +165,16 @@ static f32 sDepthZAdd = 0;
 static f32 sDepthZMult = 1;
 static f32 sDepthZSub = 0;
 
+static enum GpuCullMode sCurrentCullMode = GPU_CULL_MODE_NONE;
+static u32 sPrevDlCullMode = 0xFFFFFFFF;
+
 Vec3f gLightingDir = { 0.0f, 0.0f, 0.0f };
 Color gLightingColor[2] = { { 0xFF, 0xFF, 0xFF }, { 0xFF, 0xFF, 0xFF } };
 Color gVertexColor = { 0xFF, 0xFF, 0xFF };
 Color gFogColor = { 0xFF, 0xFF, 0xFF };
 f32 gFogIntensity = 1.0f;
 bool gCullingEnabled = true;
+enum GpuCullMode gGpuCullMode = GPU_CULL_MODE_NONE;
 
 bool gFullbright = false;
 
@@ -193,16 +198,6 @@ int gSelectedFragmentUniformBuffer = 0;
 enum ShaderStage gSelectedShaderStage = SHADER_STAGE_ANY;
 
 static u32 sFrameCount = 0;
-
-// 4x4 pink-black checkerboard texture to indicate missing textures
-#define MISSING_W 4
-#define MISSING_H 4
-UNUSED static const uint8_t missing_texture[MISSING_W * MISSING_H * 4] = {
-    0xFF, 0x00, 0xFF, 0xFF,  0xFF, 0x00, 0xFF, 0xFF,  0x00, 0x00, 0x00, 0xFF,  0x00, 0x00, 0x00, 0xFF,
-    0xFF, 0x00, 0xFF, 0xFF,  0xFF, 0x00, 0xFF, 0xFF,  0x00, 0x00, 0x00, 0xFF,  0x00, 0x00, 0x00, 0xFF,
-    0x00, 0x00, 0x00, 0xFF,  0x00, 0x00, 0x00, 0xFF,  0xFF, 0x00, 0xFF, 0xFF,  0xFF, 0x00, 0xFF, 0xFF,
-    0x00, 0x00, 0x00, 0xFF,  0x00, 0x00, 0x00, 0xFF,  0xFF, 0x00, 0xFF, 0xFF,  0xFF, 0x00, 0xFF, 0xFF,
-};
 
 static bool sOnlyTextureChangeOnAddrChange = false;
 static void gfx_update_loaded_texture(uint8_t tile_number, uint32_t size_bytes, const uint8_t* addr) {
@@ -245,6 +240,12 @@ static void gfx_update_model_matrix(void) {
 
 static void gfx_flush(void) {
     if (buf_vbo_len > 0) {
+        bool usingDlCullMode = false;
+        if (gGpuCullMode == GPU_CULL_MODE_USE_DL) {
+            usingDlCullMode = true;
+            gGpuCullMode = sCurrentCullMode;
+        }
+
         if (sRt64Active) {
             if (sSceneState.isOrtho) {
                 gfx_rt64_draw_triangles_ortho(buf_vbo, buf_vbo_len, buf_vbo_num_tris, sSceneState.doubleSided, sSceneState.currentUid);
@@ -255,6 +256,9 @@ static void gfx_flush(void) {
         } else {
             gfx_rapi->draw_triangles(buf_vbo, buf_vbo_len, buf_vbo_num_tris);
         }
+
+        if (usingDlCullMode) { gGpuCullMode = GPU_CULL_MODE_USE_DL; }
+
         buf_vbo_len = 0;
         buf_vbo_num_tris = 0;
     }
@@ -1240,6 +1244,41 @@ static void OPTIMIZE_O3 gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t 
     struct GfxVertex *v3 = &rsp.loaded_vertices[vtx3_idx];
     struct GfxVertex *v_arr[3] = { v1, v2, v3 };
 
+    if (gGpuCullMode == GPU_CULL_MODE_USE_DL) {
+        u32 currentDlCull = rsp.geometry_mode & G_CULL_BOTH;
+
+        // inverse if needed
+        if (rsp.geometry_mode & G_CULL_INVERT_EXT) {
+            if (currentDlCull == G_CULL_FRONT) {
+                currentDlCull = G_CULL_BACK;
+            } else if (currentDlCull == G_CULL_BACK) {
+                currentDlCull = G_CULL_FRONT;
+            }
+        }
+
+        // see if they are not equivalent
+        if (currentDlCull != sPrevDlCullMode) {
+            // flush the triangles using the current cull mode for the currently queued batch
+            gfx_flush();
+
+            // update the current cull mode for the next batch
+            switch (currentDlCull) {
+                case G_CULL_FRONT:
+                    sCurrentCullMode = GPU_CULL_MODE_FRONT;
+                    break;
+                case G_CULL_BACK:
+                    sCurrentCullMode = GPU_CULL_MODE_BACK;
+                    break;
+                case G_CULL_BOTH:
+                default:
+                    sCurrentCullMode = GPU_CULL_MODE_NONE;
+                    break;
+            }
+
+            sPrevDlCullMode = currentDlCull;
+        }
+    }
+
     const bool isRt64Active = sRt64Active;
 
     if (!isRt64Active && (v1->clip_rej & v2->clip_rej & v3->clip_rej) && gCullingEnabled) {
@@ -1394,19 +1433,25 @@ static void OPTIMIZE_O3 gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t 
 
     if (rdp.viewport_or_scissor_changed) {
         if (memcmp(&rdp.viewport, &sRenderingState.viewport, sizeof(rdp.viewport)) != 0
-            || sRenderingState.x_adjust_4by3 != gfx_current_dimensions.x_adjust_4by3) {
+            || sRenderingState.x_adjust_4by3 != gfx_current_dimensions.x_adjust_4by3
+            || sRenderingState.y_adjust_4by3 != gfx_current_dimensions.y_adjust_4by3) {
             gfx_flush();
-            gfx_rapi->set_viewport(rdp.viewport.x + gfx_current_dimensions.x_adjust_4by3, rdp.viewport.y, rdp.viewport.width - gfx_current_dimensions.x_adjust_4by3 * 2, rdp.viewport.height);
+            gfx_rapi->set_viewport(rdp.viewport.x + gfx_current_dimensions.x_adjust_4by3, rdp.viewport.y + gfx_current_dimensions.y_adjust_4by3, rdp.viewport.width - gfx_current_dimensions.x_adjust_4by3 * 2, rdp.viewport.height - + gfx_current_dimensions.y_adjust_4by3 * 2);
             sRenderingState.viewport = rdp.viewport;
         }
+
         if (memcmp(&rdp.scissor, &sRenderingState.scissor, sizeof(rdp.scissor)) != 0
-            || sRenderingState.x_adjust_4by3 != gfx_current_dimensions.x_adjust_4by3) {
+            || sRenderingState.x_adjust_4by3 != gfx_current_dimensions.x_adjust_4by3
+            || sRenderingState.y_adjust_4by3 != gfx_current_dimensions.y_adjust_4by3) {
             gfx_flush();
-            gfx_rapi->set_scissor(rdp.scissor.x + gfx_current_dimensions.x_adjust_4by3, rdp.scissor.y, rdp.scissor.width, rdp.scissor.height);
+            gfx_rapi->set_scissor(rdp.scissor.x + gfx_current_dimensions.x_adjust_4by3, rdp.scissor.y + gfx_current_dimensions.y_adjust_4by3, rdp.scissor.width, rdp.scissor.height);
             sRenderingState.scissor = rdp.scissor;
         }
+
+
         rdp.viewport_or_scissor_changed = false;
         sRenderingState.x_adjust_4by3 = gfx_current_dimensions.x_adjust_4by3;
+        sRenderingState.y_adjust_4by3 = gfx_current_dimensions.x_adjust_4by3;
     }
 
     struct CombineMode *cm = &rdp.combine_mode;
@@ -1449,7 +1494,6 @@ static void OPTIMIZE_O3 gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t 
         }
         sRenderingState.colorCombiner = comb;
         gfx_set_builtin_uniforms();
-        smlua_call_event_hooks(HOOK_ON_SET_SHADER_PROGRAM);
     }
     if (cm->use_alpha != sRenderingState.alpha_blend) {
         gfx_flush();
@@ -1463,12 +1507,12 @@ static void OPTIMIZE_O3 gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t 
         sRenderingState.materialDisplayList = sMaterialDisplayList;
     }
     uint8_t num_inputs;
-    bool used_textures[2];
+    bool used_textures[MAX_TEXTURES];
     gfx_rapi->shader_get_info(prg, &num_inputs, used_textures);
     const bool fullVertexLayout = isRt64Active &&
                                     gfx_rt64_shader_uses_full_vertex_layout(prg);
 
-    for (int32_t i = 0; i < 2; i++) {
+    for (int32_t i = 0; i < MAX_TEXTURES; i++) {
         if (used_textures[i]) {
             if (rdp.textures_changed[i]) {
                 gfx_flush();
@@ -1476,7 +1520,7 @@ static void OPTIMIZE_O3 gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t 
                 rdp.textures_changed[i] = false;
             }
             bool linear_filter = configFiltering && ((rdp.other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT);
-            struct TextureHashmapNode* tex = sRenderingState.textures[i];
+            struct TextureHashmapNode *tex = sRenderingState.textures[i];
             if (tex) {
                 if (linear_filter != tex->linear_filter || rdp.texture_tile[i].cms != tex->cms || rdp.texture_tile[i].cmt != sRenderingState.textures[i]->cmt) {
                     gfx_flush();
@@ -2148,7 +2192,7 @@ static void gfx_draw_fullscreen_quad() {
     };
 
 #if defined(WIN32)
-    if (gRenderApi == &gfx_sdl_gpu_api || gRenderApi == &gfx_direct3d11_api) {
+    if (gRenderApi == &gfx_sdl_gpu_api) {
 #else
     if (gRenderApi == &gfx_sdl_gpu_api) {
 #endif
@@ -2168,9 +2212,14 @@ static void gfx_draw_fullscreen_quad() {
     sRenderingState.depth_test = false;
 
     gfx_set_builtin_uniforms();
-    smlua_call_event_hooks(HOOK_ON_SET_SHADER_PROGRAM);
+
+    // dont cull post process
+    enum GpuCullMode cachedCullMode = gGpuCullMode;
+    gGpuCullMode = GPU_CULL_MODE_NONE;
 
     gfx_rapi->draw_triangles(quadVertices, sizeof(quadVertices) / sizeof(float), 2);
+
+    gGpuCullMode = cachedCullMode;
 
     sRenderingState.shader_program = NULL; // reset shader program to sync state with render api
 }
@@ -2588,8 +2637,15 @@ void gfx_get_dimensions(u32 *width, u32 *height) {
 void gfx_get_adjusted_dimensions(u32 *width, u32 *height) {
     gfx_wm_get_dimensions(width, height);
     if (configForce4By3) {
-        *width = gfx_current_dimensions.aspect_ratio * *height;
+        if (((4.0f / 3.0f) * *height) < *width) {
+            *width = (4.0f / 3.0f) * *height;
+        } else {
+            *height = (3.0f / 4.0f) * *width;
+        }
     }
+    // Avoid division by zero in callers
+    if (*width  == 0) { *width  = 1; }
+    if (*height == 0) { *height = 1; }
 }
 
 void gfx_init_rendering_api(struct GfxRenderingAPI *rapi) {
@@ -2687,15 +2743,32 @@ void gfx_start_frame(void) {
     }
     gfx_wm_handle_events();
     gfx_wm_get_dimensions(&gfx_current_dimensions.width, &gfx_current_dimensions.height);
+    if (gfx_current_dimensions.width == 0) {
+        // Avoid division by zero
+        gfx_current_dimensions.width = 1;
+    }
     if (gfx_current_dimensions.height == 0) {
         // Avoid division by zero
         gfx_current_dimensions.height = 1;
     }
-    if (configForce4By3 && ((4.0f / 3.0f) * gfx_current_dimensions.height) < gfx_current_dimensions.width) {
-        gfx_current_dimensions.x_adjust_4by3 = (gfx_current_dimensions.width - (4.0f / 3.0f) * gfx_current_dimensions.height) / 2;
-        gfx_current_dimensions.width = (4.0f / 3.0f) * gfx_current_dimensions.height;
+
+    if (configForce4By3) {
+        if (((4.0f / 3.0f) * gfx_current_dimensions.height) < gfx_current_dimensions.width) {
+            uint32_t width4by3 = (4.0f / 3.0f) * gfx_current_dimensions.height;
+            if (width4by3 == 0) { width4by3 = 1; }
+            gfx_current_dimensions.x_adjust_4by3 = (gfx_current_dimensions.width - width4by3) / 2;
+            gfx_current_dimensions.y_adjust_4by3 = 0;
+            gfx_current_dimensions.width = width4by3;
+        } else {
+            uint32_t height4by3 = (3.0f / 4.0f) * gfx_current_dimensions.width;
+            if (height4by3 == 0) { height4by3 = 1; }
+            gfx_current_dimensions.x_adjust_4by3 = 0;
+            gfx_current_dimensions.y_adjust_4by3 = (gfx_current_dimensions.height - height4by3) / 2;
+            gfx_current_dimensions.height = height4by3;
+        }
     } else {
         gfx_current_dimensions.x_adjust_4by3 = 0;
+        gfx_current_dimensions.y_adjust_4by3 = 0;
     }
     gfx_current_dimensions.aspect_ratio = ((float)gfx_current_dimensions.width / (float)gfx_current_dimensions.height);
     gfx_current_dimensions.x_adjust_ratio = (4.0f / 3.0f) / gfx_current_dimensions.aspect_ratio;
@@ -2766,22 +2839,10 @@ static void gfx_process_lua_passes(Gfx *commands, bool *isLuaPassesActive) {
 
         gfx_sp_reset(); // resets the rsp
 
-        // bind pass textures if they exist
+        // bind last pass textures
         if (i > 0) {
-            int textureSlotOffset = 10;
-            uintptr_t lastValidPassTexture = 0;
-
-            for (int j = 0; j < i; j++) {
-                if (gFramePasses[j].active && gFramePasses[j].passTexture != 0) {
-                    gfx_rapi->bind_texture_raw(textureSlotOffset + j, gFramePasses[j].passTexture);
-                    lastValidPassTexture = gFramePasses[j].passTexture;
-                }
-            }
-
-            // make the last valid pass texture always bind to slot 10
-            if (lastValidPassTexture != 0) {
-                gfx_rapi->bind_texture_raw(textureSlotOffset, lastValidPassTexture);
-            }
+            gfx_rapi->bind_texture_using_name("uPassColorTex", gFramePasses[i - 1].colorTexture);
+            gfx_rapi->bind_texture_using_name("uPassDepthTex", gFramePasses[i - 1].depthTexture);
         }
 
         if (framePass->drawWorldGeometry) {
@@ -2791,11 +2852,9 @@ static void gfx_process_lua_passes(Gfx *commands, bool *isLuaPassesActive) {
             }
             sRenderingState.colorCombiner = NULL;
 
-            // render world
-            smlua_call_event_hooks(HOOK_BEFORE_DRAW_GEOMETRY);
+            // render scene
             gfx_run_dl(commands);
             gfx_end_frame_render();
-            smlua_call_event_hooks(HOOK_ON_DRAW_GEOMETRY);
         } else {
             // render quad
             gfx_draw_fullscreen_quad();
@@ -2862,11 +2921,9 @@ void gfx_run(Gfx *commands) {
 
         gfx_rapi->start_frame(); // resets color and depth
 
-        // draw world into frame buffer
-        smlua_call_event_hooks(HOOK_BEFORE_DRAW_GEOMETRY);
+        // draw scene into frame buffer
         gfx_run_dl(commands);
         gfx_end_frame_render();
-        smlua_call_event_hooks(HOOK_ON_DRAW_GEOMETRY);
     }
 
     if (isRt64Active) {
@@ -2878,33 +2935,30 @@ void gfx_run(Gfx *commands) {
     gfx_rapi->reset_framebuffer();
     gfx_rapi->start_frame(); // resets color and depth
 
-    int textureSlotOffset = 10;
-
     if (gDefaultGeoFramePass.active) {
-        if (gDefaultGeoFramePass.passTexture != 0) {
-            gfx_rapi->bind_texture_raw(textureSlotOffset, gDefaultGeoFramePass.passTexture);
+        if (gDefaultGeoFramePass.colorTexture != 0) {
+            gfx_rapi->bind_texture_using_name("uPassColorTex", gDefaultGeoFramePass.colorTexture);
+            gfx_rapi->bind_texture_using_name("uPassDepthTex", gDefaultGeoFramePass.depthTexture);
         }
     } else {
-        for (int i = 0; i < MAX_CUSTOM_FRAME_PASSES; i++) {
-            if (gFramePasses[i].active && gFramePasses[i].passTexture != 0) {
-                gfx_rapi->bind_texture_raw(textureSlotOffset + i, gFramePasses[i].passTexture);
-            }
-        }
-
-        uintptr_t lastValidPassTexture = 0;
+        u64 lastValidPassTexture = 0;
+        u64 lastValidDepthTexture = 0;
         for (int i = MAX_CUSTOM_FRAME_PASSES - 1; i >= 0; i--) {
-            if (gFramePasses[i].active && gFramePasses[i].passTexture != 0) {
-                lastValidPassTexture = gFramePasses[i].passTexture;
+            if (gFramePasses[i].active && gFramePasses[i].colorTexture != 0 && gFramePasses[i].depthTexture != 0) {
+                lastValidPassTexture = gFramePasses[i].colorTexture;
+                lastValidDepthTexture = gFramePasses[i].depthTexture;
                 break;
             }
         }
 
         if (lastValidPassTexture != 0) {
-            gfx_rapi->bind_texture_raw(textureSlotOffset, lastValidPassTexture);
+            gfx_rapi->bind_texture_using_name("uPassColorTex", lastValidPassTexture);
+            gfx_rapi->bind_texture_using_name("uPassDepthTex", lastValidDepthTexture);
         }
     }
 
     gfx_draw_fullscreen_quad();
+    gfx_end_frame_render();
 }
 
 void gfx_end_frame_render(void) {
@@ -2939,25 +2993,25 @@ void gfx_update_fog_uniforms(void) {
     gSelectedVertexUniformBuffer = 0;
     gSelectedFragmentUniformBuffer = 0;
     float fog_mul = (float)sRenderingState.fog_mul;
-    gfx_rapi->set_uniform(NULL, "uFogMul", SHADER_UNIFORM_TYPE_FLOAT, &fog_mul, 1);
+    gfx_rapi->set_uniform(NULL, "uFogMul", &fog_mul, 1);
 
-    gfx_rapi->set_uniform(NULL, "uFogIntensity", SHADER_UNIFORM_TYPE_FLOAT, &sRenderingState.fog_intensity, 1);
+    gfx_rapi->set_uniform(NULL, "uFogIntensity", &sRenderingState.fog_intensity, 1);
 
     float fog_offset = (float)sRenderingState.fog_offset;
-    gfx_rapi->set_uniform(NULL, "uFogOffset", SHADER_UNIFORM_TYPE_FLOAT, &fog_offset, 1);
+    gfx_rapi->set_uniform(NULL, "uFogOffset", &fog_offset, 1);
 
     float fogColor[3] = {
         (sRenderingState.rdp_fog_color_r / 255.0f) * (sRenderingState.fog_color_r / 255.0f),
         (sRenderingState.rdp_fog_color_g / 255.0f) * (sRenderingState.fog_color_g / 255.0f),
         (sRenderingState.rdp_fog_color_b / 255.0f) * (sRenderingState.fog_color_b / 255.0f),
     };
-    gfx_rapi->set_uniform(NULL, "uFogColor", SHADER_UNIFORM_TYPE_VEC3, &fogColor, 1);
+    gfx_rapi->set_uniform(NULL, "uFogColor", &fogColor, 1);
 
-    gfx_rapi->set_uniform(NULL, "uDepthZSub", SHADER_UNIFORM_TYPE_FLOAT, &sRenderingState.depth_z_sub, 1);
-    gfx_rapi->set_uniform(NULL, "uDepthZMult", SHADER_UNIFORM_TYPE_FLOAT, &sRenderingState.depth_z_mult, 1);
-    gfx_rapi->set_uniform(NULL, "uDepthZAdd", SHADER_UNIFORM_TYPE_FLOAT, &sRenderingState.depth_z_add, 1);
+    gfx_rapi->set_uniform(NULL, "uDepthZSub", &sRenderingState.depth_z_sub, 1);
+    gfx_rapi->set_uniform(NULL, "uDepthZMult", &sRenderingState.depth_z_mult, 1);
+    gfx_rapi->set_uniform(NULL, "uDepthZAdd", &sRenderingState.depth_z_add, 1);
 
-    gfx_rapi->set_uniform(NULL, "uFogEnabled", SHADER_UNIFORM_TYPE_BOOL, &sRenderingState.fog_enabled, 1);
+    gfx_rapi->set_uniform(NULL, "uFogEnabled", &sRenderingState.fog_enabled, 1);
 }
 
 void gfx_update_matrices(void) {
@@ -2966,26 +3020,26 @@ void gfx_update_matrices(void) {
     gSelectedFragmentUniformBuffer = 0;
 
     if (!sMatrixCacheValid || memcmp(sLastMVPMatrix, rsp.MVP_matrix, sizeof(Mat4)) != 0) {
-        gfx_rapi->set_uniform(NULL, "uModelViewProjectionMatrix", SHADER_UNIFORM_TYPE_MAT4, rsp.MVP_matrix, 1);
+        gfx_rapi->set_uniform(NULL, "uModelViewProjectionMatrix", rsp.MVP_matrix, 1);
         mtxf_copy(sLastMVPMatrix, rsp.MVP_matrix);
     }
     if (rsp.modelview_matrix_stack_size > 0) {
         f32 (*modelViewMatrix)[4] = rsp.modelview_matrix_stack[rsp.modelview_matrix_stack_size - 1];
         if (!sMatrixCacheValid || memcmp(sLastModelViewMatrix, modelViewMatrix, sizeof(Mat4)) != 0) {
-            gfx_rapi->set_uniform(NULL, "uModelViewMatrix", SHADER_UNIFORM_TYPE_MAT4, modelViewMatrix, 1);
+            gfx_rapi->set_uniform(NULL, "uModelViewMatrix", modelViewMatrix, 1);
             mtxf_copy(sLastModelViewMatrix, modelViewMatrix);
         }
     }
     if (!sMatrixCacheValid || memcmp(sLastModelMatrix, rsp.M_matrix, sizeof(Mat4)) != 0) {
-        gfx_rapi->set_uniform(NULL, "uModelMatrix", SHADER_UNIFORM_TYPE_MAT4, rsp.M_matrix, 1);
+        gfx_rapi->set_uniform(NULL, "uModelMatrix", rsp.M_matrix, 1);
         mtxf_copy(sLastModelMatrix, rsp.M_matrix);
     }
     if (!sMatrixCacheValid || memcmp(sLastViewMatrix, rsp.V_matrix, sizeof(Mat4)) != 0) {
-        gfx_rapi->set_uniform(NULL, "uViewMatrix", SHADER_UNIFORM_TYPE_MAT4, rsp.V_matrix, 1);
+        gfx_rapi->set_uniform(NULL, "uViewMatrix", rsp.V_matrix, 1);
         mtxf_copy(sLastViewMatrix, rsp.V_matrix);
     }
     if (!sMatrixCacheValid || memcmp(sLastProjectionMatrix, rsp.P_matrix, sizeof(Mat4)) != 0) {
-        gfx_rapi->set_uniform(NULL, "uProjectionMatrix", SHADER_UNIFORM_TYPE_MAT4, rsp.P_matrix, 1);
+        gfx_rapi->set_uniform(NULL, "uProjectionMatrix", rsp.P_matrix, 1);
         mtxf_copy(sLastProjectionMatrix, rsp.P_matrix);
     }
 
@@ -2997,31 +3051,32 @@ void gfx_set_builtin_uniforms(void) {
     gSelectedVertexUniformBuffer = 0;
     gSelectedFragmentUniformBuffer = 0;
 
-    gfx_rapi->set_uniform(NULL, "uFrameCount", SHADER_UNIFORM_TYPE_INT, &sFrameCount, 1);
+    gfx_rapi->set_uniform(NULL, "uFrameCount", &sFrameCount, 1);
 
     float lightmapColor[3] = {
         gVertexColor[0] / 255.0f,
         gVertexColor[1] / 255.0f,
         gVertexColor[2] / 255.0f
     };
-    gfx_rapi->set_uniform(NULL, "uLightmapColor", SHADER_UNIFORM_TYPE_VEC3, lightmapColor, 1);
+    gfx_rapi->set_uniform(NULL, "uLightmapColor", lightmapColor, 1);
 
-    gfx_rapi->set_uniform(NULL, "uFilter", SHADER_UNIFORM_TYPE_INT, &configFiltering, 1);
+    gfx_rapi->set_uniform(NULL, "uFilter", &configFiltering, 1);
 
     float aspectRatio = (float)gfx_current_dimensions.aspect_ratio;
     float xAdjustRatio = (float)gfx_current_dimensions.x_adjust_ratio;
-    gfx_rapi->set_uniform(NULL, "uAspectRatio", SHADER_UNIFORM_TYPE_FLOAT, &aspectRatio, 1);
-    gfx_rapi->set_uniform(NULL, "uXAdjustRatio", SHADER_UNIFORM_TYPE_FLOAT, &xAdjustRatio, 1);
+    gfx_rapi->set_uniform(NULL, "uAspectRatio", &aspectRatio, 1);
+    gfx_rapi->set_uniform(NULL, "uXAdjustRatio", &xAdjustRatio, 1);
 
-    float screenWidth = (float)gfx_current_dimensions.width;
-    float screenHeight = (float)gfx_current_dimensions.height;
-    gfx_rapi->set_uniform(NULL, "uScreenWidth", SHADER_UNIFORM_TYPE_FLOAT, &screenWidth, 1);
-    gfx_rapi->set_uniform(NULL, "uScreenHeight", SHADER_UNIFORM_TYPE_FLOAT, &screenHeight, 1);
+    float screenSize[2] = {
+        (float)gfx_current_dimensions.width,
+        (float)gfx_current_dimensions.height
+    };
+    gfx_rapi->set_uniform(NULL, "uScreenSize", screenSize, 1);
 
     int shaderFlagEnabled = gShaderFlagsEnabled ? 1 : 0;
-    gfx_rapi->set_uniform(NULL, "uShaderFlagsEnabled", SHADER_UNIFORM_TYPE_BOOL, &shaderFlagEnabled, 1);
-    gfx_rapi->set_uniform(NULL, "uShaderFlags", SHADER_UNIFORM_TYPE_INT, gShaderFlags, SHADER_FLAG_MAX);
-    gfx_rapi->set_uniform(NULL, "uShaderFlagValues", SHADER_UNIFORM_TYPE_FLOAT, gShaderFlagValues, SHADER_FLAG_MAX);
+    gfx_rapi->set_uniform(NULL, "uShaderFlagsEnabled", &shaderFlagEnabled, 1);
+    gfx_rapi->set_uniform(NULL, "uShaderFlags", gShaderFlags, SHADER_FLAG_MAX);
+    gfx_rapi->set_uniform(NULL, "uShaderFlagValues", gShaderFlagValues, SHADER_FLAG_MAX);
     gfx_update_matrices();
     gfx_update_fog_uniforms();
 }

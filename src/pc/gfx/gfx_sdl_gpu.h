@@ -1,7 +1,5 @@
 #pragma once
 
-#include <stdbool.h>
-
 #include "gfx_rendering_api.h"
 #include "gfx_window_manager.h"
 

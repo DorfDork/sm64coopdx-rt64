@@ -1,15 +1,14 @@
-#ifndef GFX_PC_H
-#define GFX_PC_H
+#pragma once
 
 #include "types.h"
 #include "pc/gfx/gfx.h"
 #include "pc/gfx/gfx_cc.h"
 #include "pc/gfx/gfx_shader.h"
 
-enum PassFilter {
-    PASS_FILTER_LINEAR,
-    PASS_FILTER_NEAREST,
-    PASS_FILTER_COUNT
+enum TextureFilter {
+    TEXTURE_FILTER_LINEAR,
+    TEXTURE_FILTER_NEAREST,
+    TEXTURE_FILTER_COUNT
 };
 
 enum ShaderFlag {
@@ -22,6 +21,15 @@ enum ShaderFlag {
     SHADER_FLAG_POSTERIZATION,
     SHADER_FLAG_SCANLINES,
     SHADER_FLAG_MAX
+};
+
+enum GpuCullMode {
+    GPU_CULL_MODE_NONE,
+    GPU_CULL_MODE_FRONT,
+    GPU_CULL_MODE_BACK,
+    GPU_CULL_MODE_COUNT,
+    GPU_CULL_MODE_USE_DL,
+    GPU_CULL_MODE_MAX,
 };
 
 struct GfxRenderingAPI;
@@ -58,13 +66,12 @@ struct RSP {
 struct FramePass {
     // opengl
     u32 fbo;
-    u32 depthBuffer;
-    u64 passTexture;
+    u64 colorTexture;
+    u64 depthTexture;
 
-    //d3d specific stuff
-    void *d3dSrv;
-    void *d3dRtv;
-    void *d3dDsv;
+    // modern renderers
+    void *colorTex;
+    void *depthTex;
 
     // global
     u32 width;
@@ -74,7 +81,8 @@ struct FramePass {
     bool active;
     bool drawWorldGeometry;
     ColorRGBA clearColor;
-    enum PassFilter passFilter;
+    enum TextureFilter passColorFilter;
+    enum TextureFilter passDepthFilter;
 };
 
 extern struct RSP rsp;
@@ -88,6 +96,7 @@ extern Color gVertexColor;
 extern Color gFogColor;
 extern f32 gFogIntensity;
 extern bool gCullingEnabled;
+extern enum GpuCullMode gGpuCullMode;
 
 extern bool gFullbright;
 
@@ -133,6 +142,4 @@ u32 gfx_texture_shader_hash(u32 customHash);
 
 #ifdef __cplusplus
 }
-#endif
-
 #endif

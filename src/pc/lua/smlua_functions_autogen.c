@@ -21622,7 +21622,7 @@ int smlua_func_fnv1a_hash(lua_State* L) {
 
     UNIMPLEMENTED -->(L, fnv1a_hash(data, size));
 
-    return 1;
+    return 0;
 }
 */
 
@@ -31594,7 +31594,6 @@ int smlua_func_gfx_get_shading_fullbright_enabled(lua_State* L) {
         return 0;
     }
 
-
     lua_pushboolean(L, gfx_get_shading_fullbright_enabled());
 
     return 1;
@@ -32262,6 +32261,37 @@ int smlua_func_gfx_is_culling_enabled(lua_State* L) {
     return 1;
 }
 
+int smlua_func_gfx_set_gpu_cull_mode(lua_State* L) {
+    if (L == NULL) { return 0; }
+
+    int top = lua_gettop(L);
+    if (top != 1) {
+        LOG_LUA_LINE("Improper param count for '%s': Expected %u, Received %u", "gfx_set_gpu_cull_mode", 1, top);
+        return 0;
+    }
+
+    enum GpuCullMode gpuCullMode = smlua_to_integer(L, 1);
+    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 1, "gfx_set_gpu_cull_mode"); return 0; }
+
+    gfx_set_gpu_cull_mode(gpuCullMode);
+
+    return 0;
+}
+
+int smlua_func_gfx_get_gpu_cull_mode(lua_State* L) {
+    if (L == NULL) { return 0; }
+
+    int top = lua_gettop(L);
+    if (top != 0) {
+        LOG_LUA_LINE("Improper param count for '%s': Expected %u, Received %u", "gfx_get_gpu_cull_mode", 0, top);
+        return 0;
+    }
+
+    lua_pushinteger(L, gfx_get_gpu_cull_mode());
+
+    return 1;
+}
+
 int smlua_func_gfx_get_render_api_name(lua_State* L) {
     if (L == NULL) { return 0; }
 
@@ -32365,151 +32395,6 @@ int smlua_func_gfx_shader_reset_uniform_buffer(lua_State* L) {
     }
 
     gfx_shader_reset_uniform_buffer();
-
-    return 0;
-}
-
-int smlua_func_gfx_shader_set_bool(lua_State* L) {
-    if (L == NULL) { return 0; }
-
-    int top = lua_gettop(L);
-    if (top != 2) {
-        LOG_LUA_LINE("Improper param count for '%s': Expected %u, Received %u", "gfx_shader_set_bool", 2, top);
-        return 0;
-    }
-
-    const char* name = smlua_to_string(L, 1);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 1, "gfx_shader_set_bool"); return 0; }
-    bool value = smlua_to_boolean(L, 2);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 2, "gfx_shader_set_bool"); return 0; }
-
-    gfx_shader_set_bool(name, value);
-
-    return 0;
-}
-
-int smlua_func_gfx_shader_set_int(lua_State* L) {
-    if (L == NULL) { return 0; }
-
-    int top = lua_gettop(L);
-    if (top != 2) {
-        LOG_LUA_LINE("Improper param count for '%s': Expected %u, Received %u", "gfx_shader_set_int", 2, top);
-        return 0;
-    }
-
-    const char* name = smlua_to_string(L, 1);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 1, "gfx_shader_set_int"); return 0; }
-    int value = smlua_to_integer(L, 2);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 2, "gfx_shader_set_int"); return 0; }
-
-    gfx_shader_set_int(name, value);
-
-    return 0;
-}
-
-int smlua_func_gfx_shader_set_float(lua_State* L) {
-    if (L == NULL) { return 0; }
-
-    int top = lua_gettop(L);
-    if (top != 2) {
-        LOG_LUA_LINE("Improper param count for '%s': Expected %u, Received %u", "gfx_shader_set_float", 2, top);
-        return 0;
-    }
-
-    const char* name = smlua_to_string(L, 1);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 1, "gfx_shader_set_float"); return 0; }
-    f32 value = smlua_to_number(L, 2);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 2, "gfx_shader_set_float"); return 0; }
-
-    gfx_shader_set_float(name, value);
-
-    return 0;
-}
-
-int smlua_func_gfx_shader_set_vec2(lua_State* L) {
-    if (L == NULL) { return 0; }
-
-    int top = lua_gettop(L);
-    if (top != 3) {
-        LOG_LUA_LINE("Improper param count for '%s': Expected %u, Received %u", "gfx_shader_set_vec2", 3, top);
-        return 0;
-    }
-
-    const char* name = smlua_to_string(L, 1);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 1, "gfx_shader_set_vec2"); return 0; }
-    f32 x = smlua_to_number(L, 2);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 2, "gfx_shader_set_vec2"); return 0; }
-    f32 y = smlua_to_number(L, 3);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 3, "gfx_shader_set_vec2"); return 0; }
-
-    gfx_shader_set_vec2(name, x, y);
-
-    return 0;
-}
-
-int smlua_func_gfx_shader_set_vec3(lua_State* L) {
-    if (L == NULL) { return 0; }
-
-    int top = lua_gettop(L);
-    if (top != 4) {
-        LOG_LUA_LINE("Improper param count for '%s': Expected %u, Received %u", "gfx_shader_set_vec3", 4, top);
-        return 0;
-    }
-
-    const char* name = smlua_to_string(L, 1);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 1, "gfx_shader_set_vec3"); return 0; }
-    f32 x = smlua_to_number(L, 2);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 2, "gfx_shader_set_vec3"); return 0; }
-    f32 y = smlua_to_number(L, 3);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 3, "gfx_shader_set_vec3"); return 0; }
-    f32 z = smlua_to_number(L, 4);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 4, "gfx_shader_set_vec3"); return 0; }
-
-    gfx_shader_set_vec3(name, x, y, z);
-
-    return 0;
-}
-
-int smlua_func_gfx_shader_set_vec4(lua_State* L) {
-    if (L == NULL) { return 0; }
-
-    int top = lua_gettop(L);
-    if (top != 5) {
-        LOG_LUA_LINE("Improper param count for '%s': Expected %u, Received %u", "gfx_shader_set_vec4", 5, top);
-        return 0;
-    }
-
-    const char* name = smlua_to_string(L, 1);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 1, "gfx_shader_set_vec4"); return 0; }
-    f32 x = smlua_to_number(L, 2);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 2, "gfx_shader_set_vec4"); return 0; }
-    f32 y = smlua_to_number(L, 3);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 3, "gfx_shader_set_vec4"); return 0; }
-    f32 z = smlua_to_number(L, 4);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 4, "gfx_shader_set_vec4"); return 0; }
-    f32 w = smlua_to_number(L, 5);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 5, "gfx_shader_set_vec4"); return 0; }
-
-    gfx_shader_set_vec4(name, x, y, z, w);
-
-    return 0;
-}
-
-int smlua_func_gfx_shader_set_mat4(lua_State* L) {
-    if (L == NULL) { return 0; }
-
-    int top = lua_gettop(L);
-    if (top != 2) {
-        LOG_LUA_LINE("Improper param count for '%s': Expected %u, Received %u", "gfx_shader_set_mat4", 2, top);
-        return 0;
-    }
-
-    const char* name = smlua_to_string(L, 1);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 1, "gfx_shader_set_mat4"); return 0; }
-    Mat4 mat4; smlua_get_mat4(mat4, 2);
-    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 2, "gfx_shader_set_mat4"); return 0; }
-
-    gfx_shader_set_mat4(name, mat4);
 
     return 0;
 }
@@ -32897,6 +32782,38 @@ int smlua_func_warp_to_warpnode(lua_State* L) {
     if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 4, "warp_to_warpnode"); return 0; }
 
     lua_pushboolean(L, warp_to_warpnode(aLevel, aArea, aAct, aWarpId));
+
+    return 1;
+}
+
+int smlua_func_warp_with_transition(lua_State* L) {
+    if (L == NULL) { return 0; }
+
+    int top = lua_gettop(L);
+    if (top < 6 || top > 7) {
+        LOG_LUA_LINE("Improper param count for '%s': Expected between %u and %u, Received %u", "warp_with_transition", 6, 7, top);
+        return 0;
+    }
+
+    s32 aLevel = smlua_to_integer(L, 1);
+    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 1, "warp_with_transition"); return 0; }
+    s32 aArea = smlua_to_integer(L, 2);
+    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 2, "warp_with_transition"); return 0; }
+    s32 aAct = smlua_to_integer(L, 3);
+    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 3, "warp_with_transition"); return 0; }
+    s16 aTransType = smlua_to_integer(L, 4);
+    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 4, "warp_with_transition"); return 0; }
+    s16 aTime = smlua_to_integer(L, 5);
+    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 5, "warp_with_transition"); return 0; }
+    Color aColor; smlua_get_color(aColor, 6);
+    if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 6, "warp_with_transition"); return 0; }
+    s32 aWarpId = (s32) 0;
+    if (top >= 7) {
+        aWarpId = smlua_to_integer(L, 7);
+        if (!gSmLuaConvertSuccess) { LOG_LUA("Failed to convert parameter %u for function '%s'", 7, "warp_with_transition"); return 0; }
+    }
+
+    lua_pushboolean(L, warp_with_transition(aLevel, aArea, aAct, aTransType, aTime, aColor, aWarpId));
 
     return 1;
 }
@@ -38906,6 +38823,8 @@ void smlua_bind_functions_autogen(void) {
     smlua_bind_function(L, "gfx_delete_all", smlua_func_gfx_delete_all);
     smlua_bind_function(L, "gfx_set_culling_enabled", smlua_func_gfx_set_culling_enabled);
     smlua_bind_function(L, "gfx_is_culling_enabled", smlua_func_gfx_is_culling_enabled);
+    smlua_bind_function(L, "gfx_set_gpu_cull_mode", smlua_func_gfx_set_gpu_cull_mode);
+    smlua_bind_function(L, "gfx_get_gpu_cull_mode", smlua_func_gfx_get_gpu_cull_mode);
     smlua_bind_function(L, "gfx_get_render_api_name", smlua_func_gfx_get_render_api_name);
     smlua_bind_function(L, "gfx_is_legacy_renderer", smlua_func_gfx_is_legacy_renderer);
     smlua_bind_function(L, "gfx_reload_shaders", smlua_func_gfx_reload_shaders);
@@ -38913,13 +38832,6 @@ void smlua_bind_functions_autogen(void) {
     smlua_bind_function(L, "gfx_shader_set_shader_stage", smlua_func_gfx_shader_set_shader_stage);
     smlua_bind_function(L, "gfx_shader_set_uniform_buffer", smlua_func_gfx_shader_set_uniform_buffer);
     smlua_bind_function(L, "gfx_shader_reset_uniform_buffer", smlua_func_gfx_shader_reset_uniform_buffer);
-    smlua_bind_function(L, "gfx_shader_set_bool", smlua_func_gfx_shader_set_bool);
-    smlua_bind_function(L, "gfx_shader_set_int", smlua_func_gfx_shader_set_int);
-    smlua_bind_function(L, "gfx_shader_set_float", smlua_func_gfx_shader_set_float);
-    smlua_bind_function(L, "gfx_shader_set_vec2", smlua_func_gfx_shader_set_vec2);
-    smlua_bind_function(L, "gfx_shader_set_vec3", smlua_func_gfx_shader_set_vec3);
-    smlua_bind_function(L, "gfx_shader_set_vec4", smlua_func_gfx_shader_set_vec4);
-    smlua_bind_function(L, "gfx_shader_set_mat4", smlua_func_gfx_shader_set_mat4);
     smlua_bind_function(L, "gfx_shader_create_frame_pass", smlua_func_gfx_shader_create_frame_pass);
     smlua_bind_function(L, "gfx_shader_remove_frame_pass", smlua_func_gfx_shader_remove_frame_pass);
     smlua_bind_function(L, "gfx_shader_get_current_frame_pass_index", smlua_func_gfx_shader_get_current_frame_pass_index);
@@ -38943,6 +38855,7 @@ void smlua_bind_functions_autogen(void) {
     smlua_bind_function(L, "level_register", smlua_func_level_register);
     smlua_bind_function(L, "level_is_vanilla_level", smlua_func_level_is_vanilla_level);
     smlua_bind_function(L, "warp_to_warpnode", smlua_func_warp_to_warpnode);
+    smlua_bind_function(L, "warp_with_transition", smlua_func_warp_with_transition);
     smlua_bind_function(L, "warp_to_level", smlua_func_warp_to_level);
     smlua_bind_function(L, "warp_restart_level", smlua_func_warp_restart_level);
     smlua_bind_function(L, "warp_to_start_level", smlua_func_warp_to_start_level);

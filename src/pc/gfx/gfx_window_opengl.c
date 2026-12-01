@@ -49,9 +49,16 @@
 
 static SDL_Window *sSdlWindow;
 static SDL_GLContext sGlContext = NULL;
+static bool sAppliedVsync = false;
 
-static inline void gfx_window_opengl_set_vsync(const bool enabled) {
-    SDL_GL_SetSwapInterval(enabled);
+  //////////////////////////
+ // forward declarations //
+//////////////////////////
+
+static int gfx_window_opengl_get_max_msaa(void);
+
+static inline bool gfx_window_opengl_set_vsync(const bool enabled) {
+    return SDL_GL_SetSwapInterval(enabled);
 }
 
 static void gfx_window_opengl_set_fullscreen(void) {
@@ -61,7 +68,35 @@ static void gfx_window_opengl_reset_dimension_and_pos(void) {
     gfx_window_opengl_set_vsync(configWindow.vsync);
 }
 
+static void clamp_window_msaa_before_init() {
+    if (!(SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO)) {
+        if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+            return;
+        }
+    }
+
+    // hidden window
+    SDL_Window *window = SDL_CreateWindow("", 1, 1, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    if (!window) { return; }
+
+    SDL_GLContext ctx = SDL_GL_CreateContext(window);
+
+    if (!ctx) {
+        SDL_DestroyWindow(window);
+        return;
+    }
+
+    SDL_GL_MakeCurrent(window, ctx);
+
+    u32 maxMsaa = gfx_window_opengl_get_max_msaa();
+    configWindow.msaa = MIN(configWindow.msaa, maxMsaa);
+
+    SDL_GL_DestroyContext(ctx);
+    SDL_DestroyWindow(window);
+}
+
 static void gfx_window_opengl_init(const char *window_title) {
+    clamp_window_msaa_before_init();
     if (configWindow.msaa > 0) {
         SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
         SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, configWindow.msaa);
@@ -99,7 +134,9 @@ static void gfx_window_opengl_init(const char *window_title) {
     }
 
     gfx_wm_set_window(sSdlWindow);
-    gfx_window_opengl_set_vsync(configWindow.vsync);
+    if (gfx_window_opengl_set_vsync(configWindow.vsync)) {
+        sAppliedVsync = configWindow.vsync;
+    }
 }
 
 bool gfx_window_opengl_check_compatibility(void) {
@@ -143,6 +180,11 @@ static void gfx_window_opengl_handle_events(SDL_Event event) {
 }
 
 static bool gfx_window_opengl_start_frame(void) {
+    if (sAppliedVsync != configWindow.vsync) {
+        if (gfx_window_opengl_set_vsync(configWindow.vsync)) {
+            sAppliedVsync = configWindow.vsync;
+        }
+    }
     return true;
 }
 
@@ -151,6 +193,10 @@ static void gfx_window_opengl_swap_buffers_begin(void) {
 }
 
 static void gfx_window_opengl_swap_buffers_end(void) {
+}
+
+static double gfx_window_opengl_get_time(void) {
+    return 0.0;
 }
 
 static int gfx_window_opengl_get_max_msaa(void) {
@@ -172,6 +218,7 @@ struct GfxWindowBackendAPI gfx_window_opengl = {
     gfx_window_opengl_start_frame,
     gfx_window_opengl_swap_buffers_begin,
     gfx_window_opengl_swap_buffers_end,
+    gfx_window_opengl_get_time,
     gfx_window_opengl_get_max_msaa,
     gfx_window_opengl_shutdown,
 };

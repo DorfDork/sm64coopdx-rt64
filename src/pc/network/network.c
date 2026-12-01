@@ -473,7 +473,7 @@ void network_reconnect_begin(void) {
 
     network_shutdown(false, false, false, true);
 
-    djui_connect_menu_open();
+    djui_connect_menu_open(true);
 }
 
 static void network_reconnect_update(void) {
@@ -756,6 +756,7 @@ void network_shutdown(bool sendLeaving, bool exiting, bool popup, bool reconnect
     gLuaVolumeSfx = 127;
     gLuaVolumeEnv = 127;
     gCullingEnabled = true;
+    gGpuCullMode = GPU_CULL_MODE_NONE;
 
     struct Controller* cnt = gPlayer1Controller;
     cnt->rawStickX = 0;

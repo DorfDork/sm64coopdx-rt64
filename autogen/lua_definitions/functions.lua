@@ -11929,6 +11929,18 @@ function gfx_is_culling_enabled()
     -- ...
 end
 
+--- @param gpuCullMode GpuCullMode
+--- Sets gpu culling for all triangles. Has none, front, and back culling
+function gfx_set_gpu_cull_mode(gpuCullMode)
+    -- ...
+end
+
+--- @return GpuCullMode
+--- Gets gpu culling for all triangles
+function gfx_get_gpu_cull_mode()
+    -- ...
+end
+
 --- @return string
 --- Gets the name of the active render api
 function gfx_get_render_api_name()
@@ -11969,61 +11981,6 @@ end
 
 --- Resets the currently selected uniform buffer
 function gfx_shader_reset_uniform_buffer()
-    -- ...
-end
-
---- @param name string
---- @param value boolean
---- Sets the value of a shader uniform of type bool
-function gfx_shader_set_bool(name, value)
-    -- ...
-end
-
---- @param name string
---- @param value integer
---- Sets the value of a shader uniform of type int
-function gfx_shader_set_int(name, value)
-    -- ...
-end
-
---- @param name string
---- @param value number
---- Sets the value of a shader uniform of type float
-function gfx_shader_set_float(name, value)
-    -- ...
-end
-
---- @param name string
---- @param x number
---- @param y number
---- Sets the value of a shader uniform of type vec2
-function gfx_shader_set_vec2(name, x, y)
-    -- ...
-end
-
---- @param name string
---- @param x number
---- @param y number
---- @param z number
---- Sets the value of a shader uniform of type vec3
-function gfx_shader_set_vec3(name, x, y, z)
-    -- ...
-end
-
---- @param name string
---- @param x number
---- @param y number
---- @param z number
---- @param w number
---- Sets the value of a shader uniform of type vec4
-function gfx_shader_set_vec4(name, x, y, z, w)
-    -- ...
-end
-
---- @param name string
---- @param mat4 Mat4
---- Sets the value of a shader uniform of type mat4
-function gfx_shader_set_mat4(name, mat4)
     -- ...
 end
 
@@ -12179,6 +12136,19 @@ end
 --- @return boolean
 --- Warps to `aWarpId` of `aArea` in `aLevel` during `aAct`
 function warp_to_warpnode(aLevel, aArea, aAct, aWarpId)
+    -- ...
+end
+
+--- @param aLevel integer
+--- @param aArea integer
+--- @param aAct integer
+--- @param aTransType integer
+--- @param aTime integer
+--- @param aColor Color
+--- @param aWarpId? integer
+--- @return boolean
+--- Warps to `aArea` of `aLevel` in `aAct` with a transition, optionally using `aWarpId`
+function warp_with_transition(aLevel, aArea, aAct, aTransType, aTime, aColor, aWarpId)
     -- ...
 end
 

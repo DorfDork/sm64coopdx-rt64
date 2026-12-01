@@ -109,13 +109,13 @@ All the outputs in the vertex shader can be read in the fragment shader as input
 For our example, inverting the colors, it's quite simple.
 
 ```lua
-fragColor = texture(uPassTex, vTexCoord);
+fragColor = texture(uPassColorTex, vTexCoord);
 ```
 
 Currently, this is what the frag color is set to. Instead of setting `fragColor` directly, we should first take the color outputted by the `texture` function and insert it into it's own variable.
 
 ```lua
-vec4 texColor = texture(uPassTex, vTexCoord);
+vec4 texColor = texture(uPassColorTex, vTexCoord);
 ```
 
 Then, inverting that color becomes trivial. When we set `fragColor`, all we need to do is invert `texColor.rgb` and preserve `texColor.a`. This can be done with the following syntax:
@@ -136,8 +136,8 @@ A shader may contain uniforms. As per the GLSL naming convention, uniform variab
 | ------------ | ---- | ----------- |
 | `uTex0` | `sampler2D` | The primary texture |
 | `uTex1` | `sampler2D` | The secondary texture |
-| `uPassTex` | `sampler2D` | The rendered output texture produced by the previous frame pass |
-| `uPassTexX` | `sampler2D` | The rendered output texture from frame pass X, where X is the pass index. |
+| `uPassColorTex` | `sampler2D` | The rendered output color texture produced by the previous frame pass |
+| `uPassDepthTex` | `sampler2D` | The rendered output depth texture produced by the previous frame pass |
 | `uTex0Size` | `vec2` | The width and height of the primary texture |
 | `uTex1Size` | `vec2` | The width and height of the secondary texture |
 | `uTex0Hash` | `uint` | The hash of the primary texture |
@@ -149,8 +149,7 @@ A shader may contain uniforms. As per the GLSL naming convention, uniform variab
 | `uLightmapColor` | `vec3` | RGB multiplier applied to the environment/light map |
 | `uAspectRatio` | `float` | The current viewport aspect ratio (`width`/`height`) |
 | `uXAdjustRatio` | `float` | The horizontal clip-space scaling factor used for widescreen rendering |
-| `uScreenWidth` | `float` | The width of the screen in pixels |
-| `uScreenHeight` | `float` | The height of the screen in pixels |
+| `uScreenSize` | `vec2` | The size of the screen in pixels |
 | `uModelViewProjectionMatrix` | `mat4` | Transforms local space directly to clip space |
 | `uModelViewMatrix` | `mat4` | Transforms local space to view space |
 | `uModelMatrix` | `mat4` | Transforms local space to world space |
@@ -167,7 +166,7 @@ A shader may contain uniforms. As per the GLSL naming convention, uniform variab
 | `uDepthZAdd` | `float` | Value from CPU for calculating fog check |
 | `uFogEnabled` | `float` | Whether or not fog is currently enabled |
 
-For defining a custom uniform in lua, use the `HOOK_ON_SET_SHADER_PROGRAM`, hook and use the appropriate `gfx_shader_set_*` function. If you need to set a uniform every triangle draw, do note there is a lot of performance overhead, but if it is necessary, use `HOOK_ON_DRAW_TRIANGLE`.
+For defining a custom uniform in lua, use the `gfx_shader_set_uniform` function.
 
 You can also define uniform buffers with no explicit locations, such as:
 
@@ -182,11 +181,11 @@ uniform LightData {
 These allow you to pass more data. To utilize this, set the current uniform block to your custom one, and set the data accordingly:
 
 ```lua
-function on_set_shader_program() {
+function update() {
     gfx_shader_set_uniform_buffer("LightData")
-    gfx_shader_set_vec3_array("uLightPositions", lightPositions)
-    gfx_shader_set_vec3_array("uLightColor", lightColors)
-    gfx_shader_set_int("uLightCount", #lightPositions)
+    gfx_shader_set_uniform("uLightPositions", lightPositions)
+    gfx_shader_set_uniform("uLightColor", lightColors)
+    gfx_shader_set_uniform("uLightCount", #lightPositions)
 }
 ```
 
@@ -195,15 +194,11 @@ If your light data in the vertex shader does not match the light shader in the f
 ```lua
 local sceneBrightness = 0.5
 
-local function on_set_shader_uniforms()
-    -- if necessary, check frame pass index using this code
-    -- local framePass = gfx_shader_get_current_frame_pass_index()
-    -- if framePass ~= FRAME_PASS_REQ then return end
-
+local function update()
     gfx_shader_set_float("uSceneBrightness", sceneBrightness)
 end
 
-hook_event(HOOK_ON_SET_SHADER_PROGRAM, on_set_shader_uniforms)
+hook_event(HOOK_UPDATE, update)
 ```
 
 That allows you to define your own uniforms and set your uniforms in Lua!
@@ -256,7 +251,7 @@ Frame passes can be configured by modifying the `FramePass` provided by `gfx_sha
 
 In your shader hooks, you can access which frame pass you are currently on with the `gfx_shader_get_current_frame_pass` and `gfx_shader_get_current_frame_pass_index`. For unique identification, which is the main reason you would get the current frame pass, you should use `gfx_shader_get_current_frame_pass_index`. This is needed if you need to change your shader depending on the current frame pass.
 
-Sometimes you may need to configure things before you redraw the world. For instance, on some shaders you may want to disable culling before you redraw the world. You can use `HOOK_BEFORE_DRAW_GEOMETRY` to achieve this. Check your current frame pass index using `gfx_shader_get_current_frame_pass`, and run code accordingly in this hook. This hook isn't unique to frame passes, it's called anytime the world geometry is about to be drawn.
+Sometimes you may need to configure things before you redraw the world. For instance, on some shaders you may want to disable culling before you redraw the world. You can use `HOOK_BEFORE_FRAME_PASS_RENDER` to achieve this. Check your current frame pass index using `gfx_shader_get_current_frame_pass`, and run code accordingly in this hook.
 
 ## Coordinate Spaces
 

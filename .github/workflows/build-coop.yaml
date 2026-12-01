@@ -21,18 +21,18 @@ jobs:
                 zip: dynos lang mods palettes coop.map discord_game_sdk.dll rt64lib.dll dxcompiler.dll dxil.dll nvngx_dlss.dll libxess.dll amd_fidelityfx_loader_dx12.dll amd_fidelityfx_upscaler_dx12.dll NRD.dll sm64coopdx.exe coopdx_updater.exe
 
               - name: Linux
-                os: ubuntu-26.04
+                os: ubuntu-22.04
                 deps: |
                   sudo apt update
-                  sudo apt install -y build-essential git python3 libsdl3-dev libglew-dev libz-dev libcurl4-openssl-dev libspirv-cross-c-shared-dev glslang-dev spirv-tools zip
+                  sudo apt install -y build-essential git python3 libglew-dev libz-dev libcurl4-openssl-dev libspirv-cross-c-shared-dev zip
                 make: make -j$(nproc)
                 zip: dynos lang mods palettes libdiscord_game_sdk.so sm64coopdx coopdx_updater
 
               - name: SteamOS
-                os: ubuntu-26.04
+                os: ubuntu-22.04
                 deps: |
                   sudo apt update
-                  sudo apt install -y build-essential git python3 libsdl3-dev libglew-dev libz-dev libcurl4-openssl-dev libspirv-cross-c-shared-dev glslang-dev spirv-tools zip
+                  sudo apt install -y build-essential git python3 libglew-dev libz-dev libcurl4-openssl-dev libspirv-cross-c-shared-dev zip
                 make: make -j$(nproc)
                 zip: dynos lang mods palettes libdiscord_game_sdk.so sm64coopdx coopdx_updater
 
@@ -66,19 +66,19 @@ jobs:
               if: ${{ matrix.platform.name == 'Windows' }}
               uses: msys2/setup-msys2@v2
               with:
-                msystem: mingw64
+                msystem: ucrt64
                 update: true
                 install: >
                     unzip
                     make
                     git
-                    mingw-w64-x86_64-pkgconf
-                    mingw-w64-x86_64-gcc
-                    mingw-w64-x86_64-glew
-                    mingw-w64-x86_64-sdl3
-                    mingw-w64-x86_64-glslang
-                    mingw-w64-x86_64-spirv-cross
-                    python3
+                    mingw-w64-ucrt-x86_64-gcc
+                    mingw-w64-ucrt-x86_64-glew
+                    mingw-w64-ucrt-x86_64-sdl3
+                    mingw-w64-ucrt-x86_64-glslang
+                    mingw-w64-ucrt-x86_64-spirv-cross
+                    mingw-w64-ucrt-x86_64-python
+                    mingw-w64-ucrt-x86_64-pkg-config
                     zip
 
             - name: Install dependencies
@@ -88,7 +88,7 @@ jobs:
             - name: Build the game
               run: ${{ matrix.platform.make }}
 
-            - name: Code sign the app (Ad-Hoc) (macOS)
+            - name: Codesign Ad-Hoc (macOS)
               if: ${{ contains(matrix.platform.name, 'macOS') }}
               run: |
                 codesign --force --deep --sign - ./build/us_pc/sm64coopdx.app

@@ -24,6 +24,9 @@
 #include <SDL3/SDL_opengles2.h>
 #else
 #include <SDL3/SDL_opengl.h>
+#ifdef __linux__
+#include <GL/glext.h>
+#endif
 #endif
 
 #include "../platform.h"
@@ -41,84 +44,175 @@
 #define TEX_CACHE_STEP 512
 
 struct GLTexture {
-    GLuint gltex;
-    GLfloat size[2];
-    uint32_t hash;
-    uint32_t customHash;
+    GLuint tex;
+    u32 width;
+    u32 height;
+    u32 hash;
+    u32 customHash;
     bool filter;
+    bool uploaded;
 };
 
-static struct ShaderProgram shader_program_pool[MAX_FRAME_PASSES][CC_MAX_SHADERS];
-static uint8_t shader_program_pool_size[MAX_FRAME_PASSES] = { 0 };
-static uint8_t shader_program_pool_index[MAX_FRAME_PASSES] = { 0 };
+static const char *const sTexHashUniformNames[MAX_TEXTURES] = { "uTex0Hash", "uTex1Hash" };
+static const char *const sTexCustomHashUniformNames[MAX_TEXTURES] = { "uTex0CustomHash", "uTex1CustomHash" };
 
-static struct ShaderProgram post_process_shader_program_pool[MAX_FRAME_PASSES];
+struct InternalTexture {
+    const char *name;
+    u32 tex;
+    s32 tile;
+};
 
-static GLuint opengl_vbo;
-static GLuint opengl_vao;
+static struct ShaderProgram sShaderProgramPool[MAX_FRAME_PASSES][CC_MAX_SHADERS];
+static u8 sShaderProgramPoolSize[MAX_FRAME_PASSES] = { 0 };
+static u8 sShaderProgramPoolIndex[MAX_FRAME_PASSES] = { 0 };
 
-static int tex_cache_size = 0;
-static int num_textures = 0;
-static struct GLTexture *tex_cache = NULL;
+static struct ShaderProgram sPostProcessShaderProgramPool[MAX_FRAME_PASSES];
 
-static struct ShaderProgram *opengl_prg = NULL;
-static struct GLTexture *opengl_tex[2];
-static GLint opengl_max_texture_units = 0;
-static int opengl_curtex = 0;
+static GLuint sOpenglVbo;
+static GLuint sOpenglVao;
+
+static struct GLTexture *sTextureCache = NULL;
+static u32 sTextureCacheSize = 0;
+static u32 sTextureCacheCount = 0;
+
+static struct InternalTexture sInternalTextures[MAX_SHADER_SAMPLERS] = { 0 };
+static u32 sInternalTexturesCount = 0;
+
+static struct ShaderProgram *sShaderProgram = NULL;
+
+static struct GLTexture *sCurrentTextures[2];
+static int sCurrentTextureIndex = 0;
+
+static GLint sMaxTextureUnits = 0;
+
+static GLuint sFallbackTexture = 0;
+
+static const char *sVanillaTexUniformNames[MAX_TEXTURES] = { "uTex0", "uTex1" };
+
+static bool gfx_opengl_is_texture_cached(u32 tex) {
+    // check the texture cache to see if the texture cached exists there
+    for (u32 i = 0; i < sTextureCacheCount; i++) {
+        if (tex == sTextureCache[i].tex) {
+            return true;
+        }
+    }
+
+    // check custom frame passes to see if the texture exists there
+    for (s32 i = 0; i < MAX_CUSTOM_FRAME_PASSES; i++) {
+        struct FramePass *framePass = &gFramePasses[i];
+        if (!framePass->active) { continue; }
+
+        if (framePass->colorTexture == tex) {
+            return true;
+        }
+
+        if (framePass->depthTexture == tex) {
+            return true;
+        }
+    }
+
+    // check default geo frame pass textures
+    if (gDefaultGeoFramePass.colorTexture == tex) {
+        return true;
+    }
+
+    if (gDefaultGeoFramePass.depthTexture == tex) {
+        return true;
+    }
+
+    return false;
+}
+
+static void gfx_opengl_cleanup_internal_textures(void) {
+    u32 newCount = 0;
+
+    for (u32 i = 0; i < sInternalTexturesCount; i++) {
+        if (gfx_opengl_is_texture_cached(sInternalTextures[i].tex)) {
+            sInternalTextures[newCount++] = sInternalTextures[i];
+        }
+    }
+
+    sInternalTexturesCount = newCount;
+}
 
 static bool gfx_opengl_is_legacy(void);
 
+static bool gfx_opengl_z_is_from_0_to_1(void) {
+    return !gfx_opengl_is_legacy();
+}
+
 static void gfx_opengl_vertex_array_set_attribs(struct ShaderProgram *prg) {
-    size_t num_floats = prg->num_floats;
+    size_t num_floats = prg->numFloats;
     size_t pos = 0;
 
     for (int i = 0; i < MAX_SHADER_INPUTS; i++) {
         glDisableVertexAttribArray(i);
     }
 
-    for (int i = 0; i < prg->num_attribs; i++) {
-        glEnableVertexAttribArray(prg->attrib_locations[i]);
-        glVertexAttribPointer(prg->attrib_locations[i], prg->attrib_sizes[i], GL_FLOAT, GL_FALSE, num_floats * sizeof(float), (void *) (pos * sizeof(float)));
-        pos += prg->attrib_sizes[i];
+    for (int i = 0; i < prg->numAttributes; i++) {
+        glEnableVertexAttribArray(prg->attributeLocations[i]);
+        glVertexAttribPointer(prg->attributeLocations[i], prg->attributeSizes[i], GL_FLOAT, GL_FALSE, num_floats * sizeof(float), (void *) (pos * sizeof(float)));
+        pos += prg->attributeSizes[i];
+    }
+}
+
+static inline void gfx_opengl_set_texture_uniforms(struct ShaderProgram *prg, const int tile) {
+    if (!prg) { return; }
+
+    // sampler uniform
+    struct Shader *fragmentShader = prg->fragmentShader;
+    for (int i = 0; i < fragmentShader->samplerCount; i++) {
+        GLint location = glGetUniformLocation(sShaderProgram->programId, fragmentShader->shaderSamplers[i].name);
+        glUniform1i(location, fragmentShader->shaderSamplers[i].binding);
+    }
+
+    // current texture uniform
+    if (sCurrentTextures[tile]) {
+        f32 width = (f32)sCurrentTextures[tile]->width;
+        f32 height = (f32)sCurrentTextures[tile]->height;
+        glUniform2f(prg->uniformLocations[tile * 2 + 0], width, height);
+        glUniform1i(prg->uniformLocations[tile * 2 + 1], sCurrentTextures[tile]->filter);
     }
 }
 
 static void gfx_opengl_unload_shader(struct ShaderProgram *old_prg) {
     if (old_prg != NULL) {
-        for (int i = 0; i < old_prg->num_attribs; i++) {
-            glDisableVertexAttribArray(old_prg->attrib_locations[i]);
+        for (int i = 0; i < old_prg->numAttributes; i++) {
+            glDisableVertexAttribArray(old_prg->attributeLocations[i]);
         }
 
-        if (old_prg == opengl_prg) {
-            opengl_prg = NULL;
+        if (old_prg == sShaderProgram) {
+            sShaderProgram = NULL;
         }
     } else {
-        opengl_prg = NULL;
+        sShaderProgram = NULL;
     }
 }
 
 static void gfx_opengl_load_shader(struct ShaderProgram *new_prg) {
-    opengl_prg = new_prg;
-    glUseProgram(new_prg->opengl_program_id);
+    sShaderProgram = new_prg;
+    glUseProgram(new_prg->programId);
     gfx_opengl_vertex_array_set_attribs(new_prg);
+    gfx_opengl_set_texture_uniforms(new_prg, 0);
+    gfx_opengl_set_texture_uniforms(new_prg, 1);
 }
 
 static void gfx_opengl_remove_shaders(void) {
     for (int i = 0; i < MAX_FRAME_PASSES; i++) {
         for (int j = 0; j < CC_MAX_SHADERS; j++) {
-            gfx_opengl_unload_shader(&shader_program_pool[i][j]);
-            gfx_destroy_shader(shader_program_pool[i][j].vertexShader);
-            gfx_destroy_shader(shader_program_pool[i][j].fragmentShader);
-            memset(&shader_program_pool[i][j], 0, sizeof(shader_program_pool[i][j]));
+            gfx_opengl_unload_shader(&sShaderProgramPool[i][j]);
+            gfx_destroy_shader(sShaderProgramPool[i][j].vertexShader);
+            gfx_destroy_shader(sShaderProgramPool[i][j].fragmentShader);
+            memset(&sShaderProgramPool[i][j], 0, sizeof(sShaderProgramPool[i][j]));
         }
 
-        gfx_opengl_unload_shader(&post_process_shader_program_pool[i]);
-        gfx_destroy_shader(post_process_shader_program_pool[i].vertexShader);
-        gfx_destroy_shader(post_process_shader_program_pool[i].fragmentShader);
-        memset(&post_process_shader_program_pool[i], 0, sizeof(post_process_shader_program_pool[i]));
+        gfx_opengl_unload_shader(&sPostProcessShaderProgramPool[i]);
+        gfx_destroy_shader(sPostProcessShaderProgramPool[i].vertexShader);
+        gfx_destroy_shader(sPostProcessShaderProgramPool[i].fragmentShader);
+        memset(&sPostProcessShaderProgramPool[i], 0, sizeof(sPostProcessShaderProgramPool[i]));
 
-        shader_program_pool_index[i] = 0;
-        shader_program_pool_size[i] = 0;
+        sShaderProgramPoolIndex[i] = 0;
+        sShaderProgramPoolSize[i] = 0;
     }
 }
 
@@ -195,28 +289,28 @@ static struct ShaderProgram *gfx_opengl_create_and_load_new_shader(struct ColorC
 
     int framePassIndex = gCurrentFramePassIndex + 1;
 
-    struct ShaderProgram *prg = &shader_program_pool[framePassIndex][shader_program_pool_index[framePassIndex]];
-    shader_program_pool_index[framePassIndex] = (shader_program_pool_index[framePassIndex] + 1) % CC_MAX_SHADERS;
-    if (shader_program_pool_size[framePassIndex] < CC_MAX_SHADERS) { shader_program_pool_size[framePassIndex]++; }
+    struct ShaderProgram *prg = &sShaderProgramPool[framePassIndex][sShaderProgramPoolIndex[framePassIndex]];
+    sShaderProgramPoolIndex[framePassIndex] = (sShaderProgramPoolIndex[framePassIndex] + 1) % CC_MAX_SHADERS;
+    if (sShaderProgramPoolSize[framePassIndex] < CC_MAX_SHADERS) { sShaderProgramPoolSize[framePassIndex]++; }
 
     size_t cnt = 0;
     size_t num_floats = 0;
 
     for (int i = 0; i < MAX_SHADER_INPUTS; i++) {
         if (gShaderInputs[i].size == 0) { continue; }
-        prg->attrib_locations[i] = glGetAttribLocation(shader_program, gShaderInputs[i].name);
-        prg->attrib_sizes[i] = gShaderInputs[i].size;
+        prg->attributeLocations[i] = glGetAttribLocation(shader_program, gShaderInputs[i].name);
+        prg->attributeSizes[i] = gShaderInputs[i].size;
         num_floats += gShaderInputs[i].size;
         cnt++;
     }
 
     prg->hash = cc->hash;
-    prg->opengl_program_id = shader_program;
-    prg->num_inputs = ccf.num_inputs;
-    prg->used_textures[0] = ccf.used_textures[0];
-    prg->used_textures[1] = ccf.used_textures[1];
-    prg->num_floats = num_floats;
-    prg->num_attribs = cnt;
+    prg->programId = shader_program;
+    prg->numInputs = ccf.num_inputs;
+    prg->usedTextures[0] = ccf.used_textures[0];
+    prg->usedTextures[1] = ccf.used_textures[1];
+    prg->numFloats = num_floats;
+    prg->numAttributes = cnt;
 
     glUseProgram(shader_program);
 
@@ -228,37 +322,21 @@ static struct ShaderProgram *gfx_opengl_create_and_load_new_shader(struct ColorC
         sprintf(name, "uTex%d", t);
         GLint sampler_location = glGetUniformLocation(shader_program, name);
         sprintf(name, "uTex%dSize", t);
-        prg->uniform_locations[t * 3] = glGetUniformLocation(shader_program, name);
-        sprintf(name, "uTex%dHash", t);
-        prg->uniform_locations[t * 3 + 1] = glGetUniformLocation(shader_program, name);
+        prg->uniformLocations[t * 2] = glGetUniformLocation(shader_program, name);
         sprintf(name, "uTex%dFilter", t);
-        prg->uniform_locations[t * 3 + 2] = glGetUniformLocation(shader_program, name);
+        prg->uniformLocations[t * 2 + 1] = glGetUniformLocation(shader_program, name);
         glUniform1i(sampler_location, t);
     }
 
     if ((opt_alpha && opt_dither) || ccf.do_noise) {
-        prg->used_noise = true;
+        prg->usedNoise = true;
     } else {
-        prg->used_noise = false;
+        prg->usedNoise = false;
     }
 
-    prg->used_lightmap = opt_light_map;
-    prg->world_geometry = world_geometry;
-    prg->used_fog = opt_fog;
-
-    GLint passTexLoc = glGetUniformLocation(shader_program, "uPassTex");
-    if (passTexLoc != -1) {
-        glUniform1i(passTexLoc, 10);
-    }
-
-    char uniformName[16];
-    for (int i = 0; i < MIN(MAX_CUSTOM_FRAME_PASSES, opengl_max_texture_units - 10); i++) {
-        snprintf(uniformName, sizeof(uniformName), "uPassTex%d", i);
-        GLint loc = glGetUniformLocation(shader_program, uniformName);
-        if (loc != -1) {
-            glUniform1i(loc, 10 + i);
-        }
-    }
+    prg->usedLightmap = opt_light_map;
+    prg->worldGeometry = world_geometry;
+    prg->usedFog = opt_fog;
 
     prg->vertexShader = vertexShader;
     prg->fragmentShader = fragmentShader;
@@ -274,9 +352,9 @@ static struct ShaderProgram *gfx_opengl_create_and_load_new_shader(struct ColorC
 static struct ShaderProgram *gfx_opengl_create_or_load_post_process_shader(void) {
     int framePassIndex = gCurrentFramePassIndex + 1;
     // if a shader already exists, use that instead
-    if (post_process_shader_program_pool[framePassIndex].opengl_program_id != 0) {
-        gfx_opengl_load_shader(&post_process_shader_program_pool[framePassIndex]);
-        return &post_process_shader_program_pool[framePassIndex];
+    if (sPostProcessShaderProgramPool[framePassIndex].programId != 0) {
+        gfx_opengl_load_shader(&sPostProcessShaderProgramPool[framePassIndex]);
+        return &sPostProcessShaderProgramPool[framePassIndex];
     }
 
     struct Shader *vertexShader = calloc(1, sizeof(struct Shader));
@@ -332,20 +410,20 @@ static struct ShaderProgram *gfx_opengl_create_or_load_post_process_shader(void)
     size_t cnt = 0;
     size_t num_floats = 0;
 
-    struct ShaderProgram *prg = &post_process_shader_program_pool[framePassIndex];
+    struct ShaderProgram *prg = &sPostProcessShaderProgramPool[framePassIndex];
 
     for (int i = 0; i < MAX_SHADER_INPUTS; i++) {
         if (gPostProcessShaderInputs[i].size == 0) continue;
-        prg->attrib_locations[i] = glGetAttribLocation(shader_program, gPostProcessShaderInputs[i].name);
-        prg->attrib_sizes[i] = gPostProcessShaderInputs[i].size;
+        prg->attributeLocations[i] = glGetAttribLocation(shader_program, gPostProcessShaderInputs[i].name);
+        prg->attributeSizes[i] = gPostProcessShaderInputs[i].size;
         num_floats += gPostProcessShaderInputs[i].size;
         cnt++;
     }
 
     prg->hash = framePassIndex;
-    prg->opengl_program_id = shader_program;
-    prg->num_floats = num_floats;
-    prg->num_attribs = cnt;
+    prg->programId = shader_program;
+    prg->numFloats = num_floats;
+    prg->numAttributes = cnt;
 
     glUseProgram(shader_program);
 
@@ -362,26 +440,10 @@ static struct ShaderProgram *gfx_opengl_create_or_load_post_process_shader(void)
         sprintf(name, "uTex%d", t);
         GLint sampler_location = glGetUniformLocation(shader_program, name);
         sprintf(name, "uTex%dSize", t);
-        prg->uniform_locations[t * 3] = glGetUniformLocation(shader_program, name);
-        sprintf(name, "uTex%dHash", t);
-        prg->uniform_locations[t * 3 + 1] = glGetUniformLocation(shader_program, name);
+        prg->uniformLocations[t * 2] = glGetUniformLocation(shader_program, name);
         sprintf(name, "uTex%dFilter", t);
-        prg->uniform_locations[t * 3 + 2] = glGetUniformLocation(shader_program, name);
+        prg->uniformLocations[t * 2 + 1] = glGetUniformLocation(shader_program, name);
         glUniform1i(sampler_location, t);
-    }
-
-    GLint passTexLoc = glGetUniformLocation(shader_program, "uPassTex");
-    if (passTexLoc != -1) {
-        glUniform1i(passTexLoc, 10);
-    }
-
-    char uniformName[16];
-    for (int i = 0; i < MIN(MAX_CUSTOM_FRAME_PASSES, opengl_max_texture_units - 10); i++) {
-        snprintf(uniformName, sizeof(uniformName), "uPassTex%d", i);
-        GLint loc = glGetUniformLocation(shader_program, uniformName);
-        if (loc != -1) {
-            glUniform1i(loc, 10 + i);
-        }
     }
 
     free(vsShaderCode);
@@ -395,44 +457,60 @@ static struct ShaderProgram *gfx_opengl_create_or_load_post_process_shader(void)
 static struct ShaderProgram *gfx_opengl_lookup_shader(struct ColorCombiner *cc) {
     int framePassIndex = gCurrentFramePassIndex + 1;
     if (framePassIndex < 0 || framePassIndex >= MAX_FRAME_PASSES) { return NULL; }
-    for (size_t i = 0; i < shader_program_pool_size[framePassIndex]; i++) {
-        if (shader_program_pool[framePassIndex][i].hash == cc->hash) {
-            return &shader_program_pool[framePassIndex][i];
+    for (size_t i = 0; i < sShaderProgramPoolSize[framePassIndex]; i++) {
+        if (sShaderProgramPool[framePassIndex][i].hash == cc->hash) {
+            return &sShaderProgramPool[framePassIndex][i];
         }
     }
     return NULL;
 }
 
-static void gfx_opengl_shader_get_info(struct ShaderProgram *prg, uint8_t *num_inputs, bool used_textures[2]) {
-    *num_inputs = prg->num_inputs;
-    used_textures[0] = prg->used_textures[0];
-    used_textures[1] = prg->used_textures[1];
+static void gfx_opengl_shader_get_info(struct ShaderProgram *prg, u8 *num_inputs, bool used_textures[2]) {
+    *num_inputs = prg->numInputs;
+    used_textures[0] = prg->usedTextures[0];
+    used_textures[1] = prg->usedTextures[1];
 }
 
 static void gfx_opengl_create_framebuffer(struct FramePass *framePass) {
+    // create and bind new framebuffer
     glGenFramebuffers(1, &framePass->fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, framePass->fbo);
 
+    // grab viewport dimensions
     u32 viewportWidth;
     u32 viewportHeight;
     gfx_get_frame_pass_viewport_dimensions(framePass, &viewportWidth, &viewportHeight);
 
-    glGenTextures(1, (GLuint *)&framePass->passTexture);
-    glBindTexture(GL_TEXTURE_2D, framePass->passTexture);
+    // setup color pass texture
+    glGenTextures(1, (GLuint *)&framePass->colorTexture);
+    glBindTexture(GL_TEXTURE_2D, framePass->colorTexture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, viewportWidth, viewportHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 
-    GLint filter = framePass->passFilter == PASS_FILTER_LINEAR ? GL_LINEAR : GL_NEAREST;
+    // setup color filter
+    s32 colorFilter = (framePass->passColorFilter == TEXTURE_FILTER_LINEAR ? GL_LINEAR : GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, colorFilter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, colorFilter);
 
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    // create texture
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, framePass->colorTexture, 0);
 
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, framePass->passTexture, 0);
+    // setup depth texture
+    glGenTextures(1, (GLuint *)&framePass->depthTexture);
+    glBindTexture(GL_TEXTURE_2D, framePass->depthTexture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, viewportWidth, viewportHeight, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
 
-    // create depth buffer
-    glGenRenderbuffers(1, &framePass->depthBuffer);
-    glBindRenderbuffer(GL_RENDERBUFFER, framePass->depthBuffer);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, viewportWidth, viewportHeight);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, framePass->depthBuffer);
+    // setup depth filter
+    s32 depthFilter = (framePass->passDepthFilter == TEXTURE_FILTER_LINEAR ? GL_LINEAR : GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, depthFilter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, depthFilter);
+
+    // make all color channels have the depth
+    GLint swizzleMask[] = { GL_RED, GL_RED, GL_RED, GL_ONE };
+    glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, swizzleMask);
+
+    // create depth texture
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, framePass->depthTexture, 0);
 
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         LOG_ERROR("Framebuffer is not complete!");
@@ -443,8 +521,10 @@ static void gfx_opengl_create_framebuffer(struct FramePass *framePass) {
 
 static void gfx_opengl_delete_framebuffer(struct FramePass *framePass) {
     if (framePass->fbo > 0) { glDeleteFramebuffers(1, &framePass->fbo); framePass->fbo = 0; }
-    if (framePass->depthBuffer > 0) { glDeleteRenderbuffers(1, &framePass->depthBuffer); framePass->depthBuffer = 0; }
-    if (framePass->passTexture > 0) { glDeleteTextures(1, (GLuint *)&framePass->passTexture); framePass->passTexture = 0; }
+    if (framePass->depthTexture > 0) { glDeleteTextures(1, (GLuint *)&framePass->depthTexture); framePass->depthTexture = 0; }
+    if (framePass->colorTexture > 0) { glDeleteTextures(1, (GLuint *)&framePass->colorTexture); framePass->colorTexture = 0; }
+
+    gfx_opengl_cleanup_internal_textures();
 }
 
 static void gfx_opengl_set_framebuffer(struct FramePass *framePass) {
@@ -463,29 +543,28 @@ static void gfx_opengl_reset_framebuffer(void) {
     glScissor(0, 0, windowWidth, windowHeight);
 }
 
-size_t gfx_opengl_get_uniform_buffer_size(enum ShaderStage stage, int bufferIndex) {
-    if (bufferIndex < 0 || bufferIndex >= MAX_UNIFORM_BLOCKS) { return 0; }
-
+struct ShaderUniformBlock *gfx_opengl_get_active_uniform_buffer(enum ShaderStage stage) {
     struct Shader *shader = NULL;
     if (stage == SHADER_STAGE_VERTEX) {
-        shader = opengl_prg->vertexShader;
+        shader = sShaderProgram->vertexShader;
     } else if (stage == SHADER_STAGE_FRAGMENT) {
-        shader = opengl_prg->fragmentShader;
+        shader = sShaderProgram->fragmentShader;
     } else {
-        return 0;
+        return NULL;
     }
 
-    return shader->uniformBlocks[bufferIndex].size;
+    s32 selectedUniformBuffer = (stage == SHADER_STAGE_VERTEX) ? gSelectedVertexUniformBuffer : gSelectedFragmentUniformBuffer;
+    return &shader->uniformBlocks[selectedUniformBuffer];
 }
 
 void gfx_opengl_set_uniform_buffer(enum ShaderStage stage, const char *name) {
     struct Shader *shader = NULL;
     int *destination = NULL;
     if (stage == SHADER_STAGE_VERTEX) {
-        shader = opengl_prg->vertexShader;
+        shader = sShaderProgram->vertexShader;
         destination = &gSelectedVertexUniformBuffer;
     } else if (stage == SHADER_STAGE_FRAGMENT) {
-        shader = opengl_prg->fragmentShader;
+        shader = sShaderProgram->fragmentShader;
         destination = &gSelectedFragmentUniformBuffer;
     } else {
         return;
@@ -501,7 +580,7 @@ void gfx_opengl_set_uniform_buffer(enum ShaderStage stage, const char *name) {
     }
 }
 
-static void gfx_opengl_set_uniform_for_specific_shader(struct ShaderUniformBlock *uniformBlock, const char *name, const void *data, uint32_t numElements) {
+static void gfx_opengl_set_uniform_for_specific_shader(struct ShaderUniformBlock *uniformBlock, const char *name, const void *data, u32 numElements) {
     for (int i = 0; i < MAX_SHADER_UNIFORMS; i++) {
         struct ShaderUniform *uniform = &uniformBlock->uniforms[i];
         if (uniform->size == 0) { break; }
@@ -524,10 +603,10 @@ static void gfx_opengl_set_uniform_for_specific_shader(struct ShaderUniformBlock
     }
 }
 
-void gfx_opengl_set_uniform(struct ShaderProgram *prg, const char *name, UNUSED ShaderUniformType type, const void *data, uint32_t numElements) {
+void gfx_opengl_set_uniform(struct ShaderProgram *prg, const char *name, const void *data, u32 numElements) {
     if (prg == NULL) {
-        if (opengl_prg == NULL) { return; }
-        prg = opengl_prg;
+        if (sShaderProgram == NULL) { return; }
+        prg = sShaderProgram;
     }
 
     if (gfx_shader_stage_is(SHADER_STAGE_VERTEX)) {
@@ -538,58 +617,88 @@ void gfx_opengl_set_uniform(struct ShaderProgram *prg, const char *name, UNUSED 
     }
 }
 
-static GLuint gfx_opengl_new_texture(UNUSED const char *name) {
-    if (num_textures >= tex_cache_size) {
-        tex_cache_size += TEX_CACHE_STEP;
-        tex_cache = realloc(tex_cache, sizeof(struct GLTexture) * tex_cache_size);
-        if (!tex_cache) sys_fatal("out of memory allocating texture cache");
+static u32 gfx_opengl_new_texture(UNUSED const char *name) {
+    // allocate to the texture cache a new texture slot
+    if (sTextureCacheCount >= sTextureCacheSize) {
+        sTextureCacheSize += TEX_CACHE_STEP;
+        sTextureCache = realloc(sTextureCache, sizeof(struct GLTexture) * sTextureCacheSize);
+        if (!sTextureCache) { sys_fatal("Out of memory allocating to the texture cache!"); }
+
         // invalidate these because they might be pointing to garbage now
-        opengl_tex[0] = NULL;
-        opengl_tex[1] = NULL;
+        sCurrentTextures[0] = NULL;
+        sCurrentTextures[1] = NULL;
     }
-    glGenTextures(1, &tex_cache[num_textures].gltex);
-    return num_textures++;
+    glGenTextures(1, &sTextureCache[sTextureCacheCount].tex);
+    return sTextureCacheCount++;
 }
 
 static void gfx_opengl_select_texture(int tile, GLuint texture_id) {
-    opengl_tex[tile] = tex_cache + texture_id;
-    opengl_curtex = tile;
+    sCurrentTextures[tile] = &sTextureCache[texture_id];
+    sCurrentTextureIndex = tile;
     glActiveTexture(GL_TEXTURE0 + tile);
-    glBindTexture(GL_TEXTURE_2D, opengl_tex[tile]->gltex);
+    glBindTexture(GL_TEXTURE_2D, sCurrentTextures[tile]->tex);
+    gfx_opengl_set_texture_uniforms(sShaderProgram, tile);
+
+    // check for an existing entry with the same name
+    for (u32 i = 0; i < sInternalTexturesCount; i++) {
+        if (sInternalTextures[i].name != NULL && strcmp(sInternalTextures[i].name, sVanillaTexUniformNames[tile]) == 0) {
+            sInternalTextures[i].tex = sCurrentTextures[tile]->tex;
+            return;
+        }
+    }
+
+    if (sInternalTexturesCount >= MAX_SHADER_SAMPLERS) { return; }
+
+    sInternalTextures[sInternalTexturesCount].name = sVanillaTexUniformNames[tile];
+    sInternalTextures[sInternalTexturesCount].tex = sCurrentTextures[tile]->tex;
+    sInternalTexturesCount++;
 }
 
-static void gfx_opengl_bind_texture_raw(int tile, u64 texture_id) {
-    if (tile >= opengl_max_texture_units) { return; }
-    glActiveTexture(GL_TEXTURE0 + tile);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)texture_id);
+static void gfx_opengl_bind_texture_using_name(const char *name, u64 renderTexture) {
+    if (name == NULL) { return; }
+
+    // check for an existing entry with the same name
+    for (u32 i = 0; i < sInternalTexturesCount; i++) {
+        if (sInternalTextures[i].name != NULL && strcmp(sInternalTextures[i].name, name) == 0) {
+            sInternalTextures[i].tex = (u32)renderTexture;
+            return;
+        }
+    }
+
+    if (sInternalTexturesCount >= MAX_SHADER_SAMPLERS) { return; }
+
+    sInternalTextures[sInternalTexturesCount].name = name;
+    sInternalTextures[sInternalTexturesCount].tex = (u32)renderTexture;
+    sInternalTexturesCount++;
 }
 
-static void gfx_opengl_upload_texture(const uint8_t *rgba32_buf, int width, int height) {
+static void gfx_opengl_upload_texture(const u8 *rgba32_buf, int width, int height) {
     if (width <= 0 || height <= 0) { sys_fatal("Texture dimensions are invalid!"); }
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba32_buf);
-    opengl_tex[opengl_curtex]->size[0] = width;
-    opengl_tex[opengl_curtex]->size[1] = height;
-    opengl_tex[opengl_curtex]->customHash = fnv1a_hash(rgba32_buf, width * height * 4);
-    opengl_tex[opengl_curtex]->hash = gfx_texture_shader_hash(opengl_tex[opengl_curtex]->customHash);
+    sCurrentTextures[sCurrentTextureIndex]->width = width;
+    sCurrentTextures[sCurrentTextureIndex]->height = height;
+    sCurrentTextures[sCurrentTextureIndex]->customHash = fnv1a_hash(rgba32_buf, (size_t)width * height * 4);
+    sCurrentTextures[sCurrentTextureIndex]->hash = gfx_texture_shader_hash(sCurrentTextures[sCurrentTextureIndex]->customHash);
 }
 
-static uint32_t gfx_cm_to_opengl(uint32_t val) {
+static u32 gfx_cm_to_opengl(u32 val) {
     if (val & G_TX_CLAMP) {
         return GL_CLAMP_TO_EDGE;
     }
     return (val & G_TX_MIRROR) ? GL_MIRRORED_REPEAT : GL_REPEAT;
 }
 
-static void gfx_opengl_set_sampler_parameters(int tile, bool linear_filter, uint32_t cms, uint32_t cmt) {
+static void gfx_opengl_set_sampler_parameters(int tile, bool linear_filter, u32 cms, u32 cmt) {
     const GLenum filter = linear_filter ? GL_LINEAR : GL_NEAREST;
     glActiveTexture(GL_TEXTURE0 + tile);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gfx_cm_to_opengl(cms));
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gfx_cm_to_opengl(cmt));
-    opengl_curtex = tile;
-    if (opengl_tex[tile]) {
-        opengl_tex[tile]->filter = linear_filter;
+    sCurrentTextureIndex = tile;
+    if (sCurrentTextures[tile]) {
+        sCurrentTextures[tile]->filter = linear_filter;
+        gfx_opengl_set_texture_uniforms(sShaderProgram, tile);
     }
 }
 
@@ -666,34 +775,53 @@ static void upload_opengl_uniform_buffers(struct Shader *shader) {
 
 static void gfx_opengl_draw_triangles(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris) {
     //printf("flushing %d tris\n", buf_vbo_num_tris);
-    for (int i = 0; i < MAX_TEXTURES; i++) {
-        if (opengl_tex[i]) {
-            char sizeUniformName[MAX_SHADER_VARIABLE_NAME];
-            snprintf(sizeUniformName, sizeof(sizeUniformName), "uTex%dSize", i);
-            gfx_opengl_set_uniform(NULL, sizeUniformName, SHADER_UNIFORM_TYPE_VEC2, opengl_tex[i]->size, 1);
+    struct Shader *fragmentShader = sShaderProgram->fragmentShader;
+    for (s32 j = 0; j < fragmentShader->samplerCount; j++) {
+        GLuint texToBind = sFallbackTexture;
 
-            char hashUniformName[MAX_SHADER_VARIABLE_NAME];
-            snprintf(hashUniformName, sizeof(hashUniformName), "uTex%dHash", i);
-            gfx_opengl_set_uniform(NULL, hashUniformName, SHADER_UNIFORM_TYPE_INT, &opengl_tex[i]->hash, 1);
+        for (u32 i = 0; i < sInternalTexturesCount; i++) {
+            if (strcmp(fragmentShader->shaderSamplers[j].name, sInternalTextures[i].name) == 0) {
+                if (sInternalTextures[i].tex != 0) {
+                    texToBind = sInternalTextures[i].tex;
+                }
+                break;
+            }
+        }
 
-            char customHashUniformName[MAX_SHADER_VARIABLE_NAME];
-            snprintf(customHashUniformName, sizeof(customHashUniformName), "uTex%dCustomHash", i);
-            gfx_opengl_set_uniform(NULL, customHashUniformName, SHADER_UNIFORM_TYPE_INT, &opengl_tex[i]->customHash, 1);
+        glActiveTexture(GL_TEXTURE0 + fragmentShader->shaderSamplers[j].binding);
+        glBindTexture(GL_TEXTURE_2D, texToBind);
+    }
 
-            char filterUniformName[MAX_SHADER_VARIABLE_NAME];
-            snprintf(filterUniformName, sizeof(filterUniformName), "uTex%dFilter", i);
-            u32 isLinear = opengl_tex[i]->filter ? 1 : 0;
-            gfx_opengl_set_uniform(NULL, filterUniformName, SHADER_UNIFORM_TYPE_INT, &isLinear, 1);
+    // configure culling
+    if (gGpuCullMode == GPU_CULL_MODE_NONE) {
+        glDisable(GL_CULL_FACE);
+    } else {
+        glEnable(GL_CULL_FACE);
+        if (gGpuCullMode == GPU_CULL_MODE_FRONT) {
+            glCullFace(gfx_opengl_is_legacy() ? GL_BACK : GL_FRONT);
+        } else if (gGpuCullMode == GPU_CULL_MODE_BACK) {
+            glCullFace(gfx_opengl_is_legacy() ? GL_FRONT : GL_BACK);
         }
     }
 
+    // texture hashes for shaders that declare them
+    for (int i = 0; i < MAX_TEXTURES; i++) {
+        if (sCurrentTextures[i]) {
+            gfx_opengl_set_uniform(NULL, sTexHashUniformNames[i], &sCurrentTextures[i]->hash, 1);
+            gfx_opengl_set_uniform(NULL, sTexCustomHashUniformNames[i], &sCurrentTextures[i]->customHash, 1);
+        }
+    }
+
+    // update uniforms
     gfx_update_matrices();
-    if (opengl_prg->used_fog) {
+    if (sShaderProgram->usedFog) {
         gfx_update_fog_uniforms();
     }
-    smlua_call_event_hooks(HOOK_ON_DRAW_TRIANGLE);
-    upload_opengl_uniform_buffers(opengl_prg->vertexShader);
-    upload_opengl_uniform_buffers(opengl_prg->fragmentShader);
+
+    upload_opengl_uniform_buffers(sShaderProgram->vertexShader);
+    upload_opengl_uniform_buffers(sShaderProgram->fragmentShader);
+
+    // draw triangles
     glBufferData(GL_ARRAY_BUFFER, sizeof(float) * buf_vbo_len, buf_vbo, GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, 3 * buf_vbo_num_tris);
 }
@@ -728,9 +856,9 @@ static void gfx_opengl_init(void) {
     }
 #endif
 
-    tex_cache_size = TEX_CACHE_STEP;
-    tex_cache = calloc(tex_cache_size, sizeof(struct GLTexture));
-    if (!tex_cache) { sys_fatal("out of memory allocating texture cache"); }
+    sTextureCacheSize = TEX_CACHE_STEP;
+    sTextureCache = calloc(sTextureCacheSize, sizeof(struct GLTexture));
+    if (!sTextureCache) { sys_fatal("out of memory allocating texture cache"); }
 
     // check GL version
     int vmajor = 0;
@@ -740,13 +868,13 @@ static void gfx_opengl_init(void) {
         sys_fatal("OpenGL 4.1+ is required.\nReported version: %s%d.%d", is_es ? "ES" : "", vmajor, vminor);
     }
 
-    glGenBuffers(1, &opengl_vbo);
+    glGenBuffers(1, &sOpenglVbo);
 
-    glBindBuffer(GL_ARRAY_BUFFER, opengl_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, sOpenglVbo);
 
     if (vmajor >= 3 && !is_es) {
-        glGenVertexArrays(1, &opengl_vao);
-        glBindVertexArray(opengl_vao);
+        glGenVertexArrays(1, &sOpenglVao);
+        glBindVertexArray(sOpenglVao);
     }
 
     glDepthFunc(GL_LEQUAL);
@@ -758,10 +886,22 @@ static void gfx_opengl_init(void) {
     }
 
     // query max texture units
-    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &opengl_max_texture_units);
-    if (opengl_max_texture_units < MAX_CUSTOM_FRAME_PASSES + 10) {
-        LOG_INFO("Your GPU in OpenGL supports %d texture slots! The maximum that may be used is %d. Some shaders may fail, but most should work fine", opengl_max_texture_units, MAX_CUSTOM_FRAME_PASSES + 10);
-    }
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &sMaxTextureUnits);
+
+    // create fallback texture
+    u8 fallbackPixels[32] = {
+        255, 0, 0, 255,  0, 0, 0, 255,
+        0, 0, 0, 255,      255, 0, 0, 255,
+    };
+
+    glGenTextures(1, &sFallbackTexture);
+    glBindTexture(GL_TEXTURE_2D, sFallbackTexture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, fallbackPixels);
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 }
 
 bool gfx_opengl_check_compatibility(void) {
@@ -807,6 +947,7 @@ static void gfx_opengl_end_frame(void) {
 }
 
 static void gfx_opengl_finish_render(void) {
+    gfx_opengl_cleanup_internal_textures();
 }
 
 static const char *gfx_opengl_get_name(void) {
@@ -835,21 +976,26 @@ static void gfx_opengl_shutdown(void) {
         gfx_opengl_delete_framebuffer(&gFramePasses[i]);
     }
 
-    free(tex_cache);
-    tex_cache = NULL;
-    tex_cache_size = 0;
-    num_textures = 0;
+    free(sTextureCache);
+    sTextureCache = NULL;
+    sTextureCacheSize = 0;
+    sTextureCacheCount = 0;
 
-    opengl_tex[0] = NULL;
-    opengl_tex[1] = NULL;
-    opengl_curtex = 0;
-    opengl_prg = NULL;
-    opengl_max_texture_units = 0;
-    opengl_vbo = 0;
-    opengl_vao = 0;
+    memset(sInternalTextures, 0, sizeof(sInternalTextures));
+    sInternalTexturesCount = 0;
+
+    sCurrentTextures[0] = NULL;
+    sCurrentTextures[1] = NULL;
+    sCurrentTextureIndex = 0;
+    sShaderProgram = NULL;
+    sMaxTextureUnits = 0;
+    sFallbackTexture = 0;
+    sOpenglVbo = 0;
+    sOpenglVao = 0;
 }
 
 struct GfxRenderingAPI gfx_opengl_api = {
+    gfx_opengl_z_is_from_0_to_1,
     gfx_opengl_unload_shader,
     gfx_opengl_load_shader,
     gfx_opengl_remove_shaders,
@@ -861,12 +1007,12 @@ struct GfxRenderingAPI gfx_opengl_api = {
     gfx_opengl_delete_framebuffer,
     gfx_opengl_set_framebuffer,
     gfx_opengl_reset_framebuffer,
-    gfx_opengl_get_uniform_buffer_size,
+    gfx_opengl_get_active_uniform_buffer,
     gfx_opengl_set_uniform_buffer,
     gfx_opengl_set_uniform,
     gfx_opengl_new_texture,
     gfx_opengl_select_texture,
-    gfx_opengl_bind_texture_raw,
+    gfx_opengl_bind_texture_using_name,
     gfx_opengl_upload_texture,
     gfx_opengl_set_sampler_parameters,
     gfx_opengl_set_depth_test,

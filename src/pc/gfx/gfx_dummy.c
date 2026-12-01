@@ -41,7 +41,15 @@ static void gfx_dummy_wm_swap_buffers_begin(void) {
 static void gfx_dummy_wm_swap_buffers_end(void) {
 }
 
+static double gfx_dummy_wm_get_time(void) {
+    return 0.0;
+}
+
 static void gfx_dummy_wm_shutdown(void) {
+}
+
+static bool gfx_dummy_renderer_z_is_from_0_to_1(void) {
+    return false;
 }
 
 static void gfx_dummy_renderer_unload_shader(UNUSED struct ShaderProgram *old_prg) {
@@ -83,27 +91,27 @@ static void gfx_dummy_renderer_set_framebuffer(UNUSED struct FramePass *framePas
 static void gfx_dummy_renderer_reset_framebuffer(void) {
 }
 
-static size_t gfx_dummy_renderer_get_uniform_buffer_size(UNUSED enum ShaderStage stage, UNUSED int bufferIndex) {
-    return 0;
+static struct ShaderUniformBlock *gfx_dummy_renderer_get_active_uniform_buffer(UNUSED enum ShaderStage stage) {
+    return NULL;
 }
 
 static void gfx_dummy_renderer_set_uniform_buffer(UNUSED enum ShaderStage stage, UNUSED const char *name) {
 }
 
-static void gfx_dummy_renderer_set_uniform(UNUSED struct ShaderProgram *prg, UNUSED const char *name, UNUSED ShaderUniformType type, UNUSED UNUSED const void *data, UNUSED u32 numElements) {
+static void gfx_dummy_renderer_set_uniform(UNUSED struct ShaderProgram *prg, UNUSED const char *name, UNUSED const void *data, UNUSED u32 numElements) {
 }
 
-static uint32_t gfx_dummy_renderer_new_texture(UNUSED const char *name) {
+static u32 gfx_dummy_renderer_new_texture(UNUSED const char *name) {
     return 0;
 }
 
 static void gfx_dummy_renderer_select_texture(UNUSED int tile, UNUSED uint32_t texture_id) {
 }
 
-static void gfx_dummy_renderer_bind_texture_raw(UNUSED int tile, UNUSED u64 texture_id) {
+static void gfx_dummy_renderer_bind_texture_using_name(UNUSED const char *name, UNUSED u64 renderTexture) {
 }
 
-static void gfx_dummy_renderer_upload_texture(UNUSED const uint8_t *rgba32_buf, UNUSED int width, UNUSED int height) {
+static void gfx_dummy_renderer_upload_texture(UNUSED const Texture *addr, UNUSED int width, UNUSED int height) {
 }
 
 static void gfx_dummy_renderer_set_sampler_parameters(UNUSED int tile, UNUSED bool linear_filter, UNUSED uint32_t cms, UNUSED uint32_t cmt) {
@@ -166,11 +174,13 @@ struct GfxWindowBackendAPI gfx_window_dummy = {
     gfx_dummy_wm_start_frame,
     gfx_dummy_wm_swap_buffers_begin,
     gfx_dummy_wm_swap_buffers_end,
+    gfx_dummy_wm_get_time,
     gfx_dummy_wm_get_max_msaa,
     gfx_dummy_wm_shutdown
 };
 
 struct GfxRenderingAPI gfx_dummy_renderer_api = {
+    gfx_dummy_renderer_z_is_from_0_to_1,
     gfx_dummy_renderer_unload_shader,
     gfx_dummy_renderer_load_shader,
     gfx_dummy_renderer_remove_shaders,
@@ -182,12 +192,12 @@ struct GfxRenderingAPI gfx_dummy_renderer_api = {
     gfx_dummy_renderer_delete_framebuffer,
     gfx_dummy_renderer_set_framebuffer,
     gfx_dummy_renderer_reset_framebuffer,
-    gfx_dummy_renderer_get_uniform_buffer_size,
+    gfx_dummy_renderer_get_active_uniform_buffer,
     gfx_dummy_renderer_set_uniform_buffer,
     gfx_dummy_renderer_set_uniform,
     gfx_dummy_renderer_new_texture,
     gfx_dummy_renderer_select_texture,
-    gfx_dummy_renderer_bind_texture_raw,
+    gfx_dummy_renderer_bind_texture_using_name,
     gfx_dummy_renderer_upload_texture,
     gfx_dummy_renderer_set_sampler_parameters,
     gfx_dummy_renderer_set_depth_test,

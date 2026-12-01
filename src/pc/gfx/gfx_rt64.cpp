@@ -144,7 +144,8 @@ static u64 gfx_rt64_combiner_desc_hash(const RT64_COMBINER_DESC &desc) {
 }
 
 static void gfx_rt64_update_post_process_shader(void) {
-    if ((gPostProcessShaderInputs == nullptr) || (gPostProcessShaderBindings == nullptr)) { return; }
+    // the inputs are filled in by gfx_init_shaders
+    if (gPostProcessShaderInputs[0].name == nullptr) { return; }
 
     struct Shader *vertexShader = (struct Shader *)calloc(1, sizeof(struct Shader));
     struct Shader *fragmentShader = (struct Shader *)calloc(1, sizeof(struct Shader));
@@ -171,7 +172,7 @@ static void gfx_rt64_update_post_process_shader(void) {
 
             std::vector<RT64_SHADER_INPUT> stagedInputs;
             for (int i = 0; i < MAX_SHADER_INPUTS; i++) {
-                if (fragmentShader->shaderInputs[i].name[0] == '\0') { continue; }
+                if ((fragmentShader->shaderInputs[i].name == nullptr) || (fragmentShader->shaderInputs[i].name[0] == '\0')) { continue; }
 
                 unsigned int size = 0;
                 for (int j = 0; j < MAX_SHADER_INPUTS; j++) {
@@ -248,7 +249,7 @@ static void gfx_rt64_set_uniform_for_specific_shader(struct ShaderUniformBlock *
         struct ShaderUniform *uniform = &uniformBlock->uniforms[i];
         if (uniform->size == 0) { break; }
 
-        if (strcmp(uniform->name, name) == 0) {
+        if (uniform->name != nullptr && strcmp(uniform->name, name) == 0) {
             u8 *dst = uniformBlock->buffer + uniform->location;
 
             if (uniform->arrayLength > 1) {
@@ -453,13 +454,18 @@ static void gfx_rt64_rapi_set_framebuffer(struct FramePass *framePass) {
 static void gfx_rt64_rapi_reset_framebuffer(void) {
 }
 
-static size_t gfx_rt64_rapi_get_uniform_buffer_size(enum ShaderStage stage, int bufferIndex) {
-    if (bufferIndex < 0 || bufferIndex >= MAX_UNIFORM_BLOCKS) { return 0; }
+static bool gfx_rt64_rapi_z_is_from_0_to_1(void) {
+    return true;
+}
 
+static struct ShaderUniformBlock *gfx_rt64_rapi_get_active_uniform_buffer(enum ShaderStage stage) {
     struct Shader *shader = gfx_rt64_shader_for_stage(RT64.shaderProgram, stage);
-    if (shader == nullptr) { return 0; }
+    if (shader == nullptr) { return nullptr; }
 
-    return shader->uniformBlocks[bufferIndex].size;
+    int bufferIndex = (stage == SHADER_STAGE_VERTEX) ? gSelectedVertexUniformBuffer : gSelectedFragmentUniformBuffer;
+    if (bufferIndex < 0 || bufferIndex >= shader->uniformBlockCount) { return nullptr; }
+
+    return &shader->uniformBlocks[bufferIndex];
 }
 
 static void gfx_rt64_rapi_set_uniform_buffer(enum ShaderStage stage, const char *name) {
@@ -469,13 +475,13 @@ static void gfx_rt64_rapi_set_uniform_buffer(enum ShaderStage stage, const char 
     int *destination = (stage == SHADER_STAGE_VERTEX) ? &gSelectedVertexUniformBuffer : &gSelectedFragmentUniformBuffer;
     for (int i = 0; i < MAX_UNIFORM_BLOCKS; i++) {
         struct ShaderUniformBlock *uniformBlock = &shader->uniformBlocks[i];
-        if (strcmp(uniformBlock->name, name) == 0) {
+        if (uniformBlock->name != nullptr && strcmp(uniformBlock->name, name) == 0) {
             *destination = i;
         }
     }
 }
 
-static void gfx_rt64_rapi_set_uniform(struct ShaderProgram *shaderProgram, const char *name, UNUSED ShaderUniformType type, const void *data, u32 numElements) {
+static void gfx_rt64_rapi_set_uniform(struct ShaderProgram *shaderProgram, const char *name, const void *data, u32 numElements) {
     ShaderProgramRT64 *prg = (ShaderProgramRT64 *)(shaderProgram);
     if (prg == nullptr) {
         prg = RT64.shaderProgram;
@@ -506,7 +512,7 @@ static void gfx_rt64_rapi_select_texture(int tile, u32 textureId) {
     RT64.currentTextureIds[tile] = textureId;
 }
 
-static void gfx_rt64_rapi_bind_texture_raw(int tile, u64 textureId) {
+static void gfx_rt64_rapi_bind_texture_using_name(const char *name, u64 renderTexture) {
 }
 
 static void gfx_rt64_rapi_upload_texture(const u8 *rgba32Buf, int width, int height) {
@@ -1858,6 +1864,7 @@ void gfx_rt64_main_loop_iter(void (*runOneGameIter)(void)) {
 }
 
 struct GfxRenderingAPI gfx_rt64_api = {
+    gfx_rt64_rapi_z_is_from_0_to_1,
     gfx_rt64_rapi_unload_shader,
     gfx_rt64_rapi_load_shader,
     gfx_rt64_rapi_remove_shaders,
@@ -1869,12 +1876,12 @@ struct GfxRenderingAPI gfx_rt64_api = {
     gfx_rt64_rapi_delete_framebuffer,
     gfx_rt64_rapi_set_framebuffer,
     gfx_rt64_rapi_reset_framebuffer,
-    gfx_rt64_rapi_get_uniform_buffer_size,
+    gfx_rt64_rapi_get_active_uniform_buffer,
     gfx_rt64_rapi_set_uniform_buffer,
     gfx_rt64_rapi_set_uniform,
     gfx_rt64_rapi_new_texture,
     gfx_rt64_rapi_select_texture,
-    gfx_rt64_rapi_bind_texture_raw,
+    gfx_rt64_rapi_bind_texture_using_name,
     gfx_rt64_rapi_upload_texture,
     gfx_rt64_rapi_set_sampler_parameters,
     gfx_rt64_rapi_set_depth_test,

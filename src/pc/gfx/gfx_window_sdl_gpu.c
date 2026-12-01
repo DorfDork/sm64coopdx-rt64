@@ -18,9 +18,11 @@
 #include "pc/debuglog.h"
 
 static SDL_Window *sSdlWindow;
+static bool sAppliedVsync = false;
 
-static inline void gfx_window_sdl_gpu_set_vsync(const bool enabled) {
+static inline bool gfx_window_sdl_gpu_set_vsync(const bool enabled) {
     gfx_sdl_gpu_api.set_vsync(enabled);
+    return enabled;
 }
 
 static void gfx_window_sdl_gpu_set_fullscreen(void) {
@@ -41,11 +43,14 @@ static void gfx_window_sdl_gpu_init(const char *window_title) {
     SDL_DestroyProperties(props);
 
     gfx_wm_set_window(sSdlWindow);
+
+    if (gfx_window_sdl_gpu_set_vsync(configWindow.vsync)) {
+        sAppliedVsync = configWindow.vsync;
+    }
 }
 
 static void gfx_window_sdl_gpu_handle_events(SDL_Event event) {
     if (configWindow.settings_changed) {
-        gfx_window_sdl_gpu_set_vsync(configWindow.vsync);
         gfx_sdl_gpu_api.on_resize();
     }
 
@@ -55,6 +60,9 @@ static void gfx_window_sdl_gpu_handle_events(SDL_Event event) {
 }
 
 static bool gfx_window_sdl_gpu_start_frame(void) {
+    if (gfx_window_sdl_gpu_set_vsync(configWindow.vsync)) {
+        sAppliedVsync = configWindow.vsync;
+    }
     return true;
 }
 
@@ -62,6 +70,10 @@ static void gfx_window_sdl_gpu_swap_buffers_begin(void) {
 }
 
 static void gfx_window_sdl_gpu_swap_buffers_end(void) {
+}
+
+static double gfx_window_sdl_gpu_get_time(void) {
+    return 0.0;
 }
 
 static int gfx_window_sdl_gpu_get_max_msaa(void) {
@@ -79,6 +91,7 @@ struct GfxWindowBackendAPI gfx_window_sdl_gpu = {
     gfx_window_sdl_gpu_start_frame,
     gfx_window_sdl_gpu_swap_buffers_begin,
     gfx_window_sdl_gpu_swap_buffers_end,
+    gfx_window_sdl_gpu_get_time,
     gfx_window_sdl_gpu_get_max_msaa,
     gfx_window_sdl_gpu_shutdown,
 };

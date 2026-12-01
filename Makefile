@@ -681,12 +681,7 @@ else
   OBJCOPY := $(CROSS)objcopy
 endif
 
-# thank you apple very cool
-ifeq ($(HOST_OS),Darwin)
-  CP := gcp
-else
-  CP := cp
-endif
+CP := cp
 
 ifeq ($(DISCORD_SDK),1)
   LD := $(CXX)
@@ -723,8 +718,23 @@ endif
 # Configure backend flags
 
 BACKEND_CFLAGS += -DHAVE_SDL3=1
-BACKEND_CFLAGS += $(shell pkg-config sdl3 --cflags)
-BACKEND_LDFLAGS := $(shell pkg-config sdl3 --static --libs)
+
+ifeq ($(OSX_BUILD),1)
+  BACKEND_CFLAGS += $(shell pkg-config sdl3 --cflags)
+  BACKEND_LDFLAGS += $(shell pkg-config sdl3 --libs)
+else ifeq ($(WINDOWS_BUILD),1)
+  BACKEND_CFLAGS += $(shell pkg-config sdl3 --cflags)
+  BACKEND_LDFLAGS += $(shell pkg-config sdl3 --static --libs)
+else
+  BACKEND_CFLAGS += -Ilib/sdl3/include
+  ifeq ($(TARGET_RPI),1)
+    BACKEND_LDFLAGS += -Llib/sdl3/linux -l:libSDL3_arm.a
+  else ifeq ($(TARGET_RK3588),1)
+    BACKEND_LDFLAGS += -Llib/sdl3/linux -l:libSDL3_arm.a
+  else
+    BACKEND_LDFLAGS += -Llib/sdl3/linux -l:libSDL3.a
+  endif
+endif
 
 # D3D11 flags
 ifeq ($(WINDOWS_BUILD),1)
@@ -741,23 +751,28 @@ else ifeq ($(TARGET_RPI),1)
 else ifeq ($(TARGET_RK3588),1)
   BACKEND_LDFLAGS += -lGLESv2
 else ifeq ($(OSX_BUILD),1)
-  BACKEND_LDFLAGS += -framework OpenGL -framework Metal -framework Foundation -framework QuartzCore `pkg-config --libs glew` -mmacosx-version-min=$(MIN_MACOS_VERSION)
+  BACKEND_LDFLAGS += -framework OpenGL `pkg-config --libs glew` -mmacosx-version-min=$(MIN_MACOS_VERSION)
   EXTRA_CPP_FLAGS += -stdlib=libc++ -std=c++17 -mmacosx-version-min=$(MIN_MACOS_VERSION)
 else
   BACKEND_LDFLAGS += -lGL
 endif
 
-# glslang
-GLSLANG_LIBS :=
+# glslang and spirv-tools
 ifeq ($(WINDOWS_BUILD),1)
-  GLSLANG_LIBS := -lglslang -lMachineIndependent -lGenericCodeGen -lOSDependent -lSPIRV -lSPIRV-Tools -lSPIRV-Tools-opt -lglslang-default-resource-limits
-  BACKEND_LDFLAGS += $(GLSLANG_LIBS)
+  BACKEND_LDFLAGS += -lglslang -lMachineIndependent -lGenericCodeGen -lOSDependent -lSPIRV -lSPIRV-Tools -lSPIRV-Tools-opt -lglslang-default-resource-limits
 else ifeq ($(OSX_BUILD),1)
-  GLSLANG_LIBS := -lglslang -lSPIRV -lSPIRV-Tools -lSPIRV-Tools-opt -lglslang-default-resource-limits
-  BACKEND_LDFLAGS += $(GLSLANG_LIBS)
+  BACKEND_LDFLAGS += -lglslang -lSPIRV -lSPIRV-Tools -lSPIRV-Tools-opt -lglslang-default-resource-limits
 else
-  GLSLANG_LIBS := $(shell pkg-config --static --libs glslang SPIRV-Tools)
-  BACKEND_LDFLAGS += $(GLSLANG_LIBS) -lglslang-default-resource-limits
+  ifeq ($(TARGET_RPI),1)
+    ARCH_DIR := linux_arm
+  else ifeq ($(TARGET_RK3588),1)
+    ARCH_DIR := linux_arm
+  else
+    ARCH_DIR := linux_x86_64
+  endif
+
+  BACKEND_CFLAGS += -Ilib/glslang/include -Ilib/spirv-tools/include
+  BACKEND_LDFLAGS += -Llib/glslang/$(ARCH_DIR) -Llib/spirv-tools/$(ARCH_DIR) -lglslang -lMachineIndependent -lGenericCodeGen -lOSDependent -lSPIRV -lglslang-default-resource-limits -lSPIRV-Tools-opt -lSPIRV-Tools
 endif
 
 # SPIR-V Cross
@@ -1602,8 +1617,6 @@ all:
 		echo '    <string>icon</string>' >> $(APP_CONTENTS_DIR)/Info.plist; \
 		echo '    <key>CFBundleDisplayName</key>' >> $(APP_CONTENTS_DIR)/Info.plist; \
 		echo '    <string>sm64coopdx</string>' >> $(APP_CONTENTS_DIR)/Info.plist; \
-    echo '    <key>LSApplicationCategoryType</key>' >> $(APP_CONTENTS_DIR)/Info.plist; \
-    echo '    <string>public.app-category.games</string>' >> $(APP_CONTENTS_DIR)/Info.plist; \
 		echo '</dict>' >> $(APP_CONTENTS_DIR)/Info.plist; \
 		echo '</plist>' >> $(APP_CONTENTS_DIR)/Info.plist; \
 		chmod +x $(APP_MACOS_DIR)/sm64coopdx; \
