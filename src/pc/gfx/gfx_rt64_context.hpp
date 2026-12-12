@@ -30,7 +30,7 @@ extern "C" {
 }
 
 #define RT64_CACHED_MESH_REQUIRED_FRAMES 5
-#define RT64_CACHED_MESH_MAX_PER_FRAME  1
+#define RT64_CACHED_MESH_MAX_PER_FRAME  16
 #define RT64_CACHED_MESH_EVICT_FRAMES   300 // Idle frames before geometry is released
 #define RT64_MAX_LIGHTS                 512
 #define RT64_MAX_LEVEL_LIGHTS           128

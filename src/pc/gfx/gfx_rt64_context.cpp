@@ -593,6 +593,7 @@ static void gfx_rt64_render_thread_preprocess_frames(GameFrame *curFrame, GameFr
     }
 
     int remainingStaticMeshesForCache = RT64_CACHED_MESH_MAX_PER_FRAME;
+    RT64.lib.BeginMeshBatch(RT64.device);
     for (auto &dlPair : curFrame->displayLists) {
         auto &gpuDl = RT64.gpuDisplayLists[dlPair.first];
         const auto &curDisplayList = dlPair.second;
@@ -658,6 +659,7 @@ static void gfx_rt64_render_thread_preprocess_frames(GameFrame *curFrame, GameFr
         }
     }
 
+    RT64.lib.EndMeshBatch(RT64.device);
     RT64.prevTickMeshHashes.swap(RT64.curTickMeshHashes);
     RT64.curTickMeshHashes.clear();
 
@@ -1439,6 +1441,8 @@ u32 gfx_rt64_stitch_skybox_texture(const Texture *const *tiles) {
     u32 tileWidth = 0;
     u32 tileHeight = 0;
     std::vector<u8 *> tileRgba32(sSkyboxTileCols * sSkyboxTileRows, nullptr);
+    std::vector<u32> tileWidths(sSkyboxTileCols * sSkyboxTileRows, 0);
+    std::vector<u32> tileHeights(sSkyboxTileCols * sSkyboxTileRows, 0);
     bool ok = true;
 
     for (int row = 0; ok && (row < sSkyboxTileRows); row++) {
@@ -1451,17 +1455,12 @@ u32 gfx_rt64_stitch_skybox_texture(const Texture *const *tiles) {
                 break;
             }
 
-            if (tileWidth == 0) {
-                tileWidth = width;
-                tileHeight = height;
-            } else if ((width != tileWidth) || (height != tileHeight)) {
-                fprintf(stderr, "RT64: skybox tiles don't agree on a size, can't stitch a panorama.\n");
-                free(rgba32);
-                ok = false;
-                break;
-            }
+            if (width > tileWidth) { tileWidth = width; }
+            if (height > tileHeight) { tileHeight = height; }
 
             tileRgba32[row * sSkyboxTileCols + col] = rgba32;
+            tileWidths[row * sSkyboxTileCols + col] = width;
+            tileHeights[row * sSkyboxTileCols + col] = height;
         }
     }
 
@@ -1470,8 +1469,6 @@ u32 gfx_rt64_stitch_skybox_texture(const Texture *const *tiles) {
         return 0;
     }
 
-    const double srcOriginX = (tileWidth * sSkyboxTileFilterInset) / sSkyboxTileTexels;
-    const double srcOriginY = (tileHeight * sSkyboxTileFilterInset) / sSkyboxTileTexels;
     const double srcSpanX = (tileWidth * (double)(sSkyboxTileUsedTexels)) / sSkyboxTileTexels;
     const double srcSpanY = (tileHeight * (double)(sSkyboxTileUsedTexels)) / sSkyboxTileTexels;
     const u32 maxCropWidth = sSkyboxPanoramaMaxSize / sSkyboxTileCols;
@@ -1493,9 +1490,15 @@ u32 gfx_rt64_stitch_skybox_texture(const Texture *const *tiles) {
 
     for (int row = 0; row < sSkyboxTileRows; row++) {
         for (int col = 0; col < sSkyboxTileCols; col++) {
-            const u8 *src = tileRgba32[row * sSkyboxTileCols + col];
+            const int index = row * sSkyboxTileCols + col;
+            const u32 width = tileWidths[index];
+            const u32 height = tileHeights[index];
+            const double originX = (width * sSkyboxTileFilterInset) / sSkyboxTileTexels;
+            const double originY = (height * sSkyboxTileFilterInset) / sSkyboxTileTexels;
+            const double spanX = (width * (double)(sSkyboxTileUsedTexels)) / sSkyboxTileTexels;
+            const double spanY = (height * (double)(sSkyboxTileUsedTexels)) / sSkyboxTileTexels;
             u8 *dst = panorama + ((size_t)(row) * cropHeight * panoramaWidth + (size_t)(col) * cropWidth) * 4;
-            gfx_rt64_blit_skybox_tile(dst, panoramaWidth, cropWidth, cropHeight, src, tileWidth, tileHeight, srcOriginX, srcOriginY, srcSpanX, srcSpanY);
+            gfx_rt64_blit_skybox_tile(dst, panoramaWidth, cropWidth, cropHeight, tileRgba32[index], width, height, originX, originY, spanX, spanY);
         }
     }
 

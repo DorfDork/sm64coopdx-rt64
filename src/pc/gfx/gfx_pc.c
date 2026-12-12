@@ -136,6 +136,7 @@ static float buf_vbo[VERTEX_STRIDE_MAX] = { 0.0f };
 static size_t buf_vbo_len = 0;
 static size_t buf_vbo_num_tris = 0;
 static size_t sMaxBufferedTris = MAX_BUFFERED;
+static bool sTriStateDirty = true;
 
 static Mat4 sLastMVPMatrix;
 static Mat4 sLastModelViewMatrix;
@@ -922,6 +923,10 @@ static void OPTIMIZE_O3 gfx_sp_vertex(size_t n_vertices, size_t dest_index, cons
     if (!vertices) { return; }
 
     const bool isRt64Active = sRt64Active;
+    const bool leEnabled = le_is_enabled();
+    const enum LEMode leMode = le_get_mode();
+    // are we on affect all shaded surfaces mode and on a vertex colorable surface
+    const bool leAffectAllVertexColored = (leMode == LE_MODE_AFFECT_ALL_SHADED_AND_COLORED && worldGeometry);
 
     if (isRt64Active) {
         gfx_align_cached_vertices_to_matrix(dest_index, n_vertices);
@@ -980,9 +985,6 @@ static void OPTIMIZE_O3 gfx_sp_vertex(size_t n_vertices, size_t dest_index, cons
         short U = v->tc[0] * rsp.texture_scaling_factor.s >> 16;
         short V = v->tc[1] * rsp.texture_scaling_factor.t >> 16;
 
-        // are we on affect all shaded surfaces mode and on a vertex colorable surface
-        bool leAffectAllVertexColored = (le_get_mode() == LE_MODE_AFFECT_ALL_SHADED_AND_COLORED && worldGeometry);
-
         d->nx = d->ny = d->nz = 0.0f;
 
         if (rsp.geometry_mode & G_LIGHTING) {
@@ -996,6 +998,7 @@ static void OPTIMIZE_O3 gfx_sp_vertex(size_t n_vertices, size_t dest_index, cons
                 calculate_normal_dir(&lookat_x, rsp.current_lookat_coeffs[0], applyLightingDir);
                 calculate_normal_dir(&lookat_y, rsp.current_lookat_coeffs[1], applyLightingDir);
                 rsp.lights_changed = false;
+                sTriStateDirty = true;
             }
 
             bool useShade = rsp.current_num_lights > 1 &&
@@ -1114,7 +1117,7 @@ static void OPTIMIZE_O3 gfx_sp_vertex(size_t n_vertices, size_t dest_index, cons
             }
 
             // if lighting engine is enabled and either we want to affect all shaded surfaces or the lighting engine geometry mode is on
-            if (le_is_enabled() && worldGeometry && ((le_get_mode() != LE_MODE_AFFECT_ONLY_GEOMETRY_MODE) || (rsp.geometry_mode & G_LIGHTING_ENGINE_EXT))) {
+            if (leEnabled && worldGeometry && ((leMode != LE_MODE_AFFECT_ONLY_GEOMETRY_MODE) || (rsp.geometry_mode & G_LIGHTING_ENGINE_EXT))) {
                 Color color = { gLEAmbientColor[0], gLEAmbientColor[1], gLEAmbientColor[2] };
 
                 Vec3f vpos    = { v->ob[0], v->ob[1], v->ob[2] };
@@ -1138,7 +1141,7 @@ static void OPTIMIZE_O3 gfx_sp_vertex(size_t n_vertices, size_t dest_index, cons
             d->ny = ny;
             d->nz = nz;
         // if lighting engine is enabled and we should affect all vertex colored surfaces or the lighting engine geometry mode is on
-        } else if (le_is_enabled() && !(rsp.geometry_mode & G_LIGHT_MAP_EXT) && (leAffectAllVertexColored || (rsp.geometry_mode & G_LIGHTING_ENGINE_EXT))) {
+        } else if (leEnabled && !(rsp.geometry_mode & G_LIGHT_MAP_EXT) && (leAffectAllVertexColored || (rsp.geometry_mode & G_LIGHTING_ENGINE_EXT))) {
             Color color = { gLEAmbientColor[0], gLEAmbientColor[1], gLEAmbientColor[2] };
 
             Vec3f vpos = { v->ob[0], v->ob[1], v->ob[2] };
@@ -1238,11 +1241,27 @@ static struct TextureTileTransform gfx_texture_tile_transform(void) {
     return t;
 }
 
+enum { VTX_COLOR_CONST = 0, VTX_COLOR_SHADE, VTX_COLOR_SHADEA, VTX_COLOR_LOD };
+
+static bool sTriWorldGeometry = false;
+static struct ColorCombiner *sTriComb = NULL;
+static uint8_t sTriNumInputs = 0;
+static bool sTriUsedTextures[MAX_TEXTURES];
+static bool sTriFullVertexLayout = false;
+static bool sTriUseTexture = false;
+static struct TextureTileTransform sTriTex;
+static struct RGBA sTriPrimAlpha;
+static struct RGBA sTriEnvAlpha;
+static u8 sTriInputSource[CC_MAX_INPUTS];
+static const struct RGBA *sTriInputConstant[CC_MAX_INPUTS];
+
+static void gfx_sp_tri_update_state(bool worldGeometry);
+static void gfx_sp_tri_emit(struct GfxVertex *v1, struct GfxVertex *v2, struct GfxVertex *v3);
+
 static void OPTIMIZE_O3 gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx) {
     struct GfxVertex *v1 = &rsp.loaded_vertices[vtx1_idx];
     struct GfxVertex *v2 = &rsp.loaded_vertices[vtx2_idx];
     struct GfxVertex *v3 = &rsp.loaded_vertices[vtx3_idx];
-    struct GfxVertex *v_arr[3] = { v1, v2, v3 };
 
     if (gGpuCullMode == GPU_CULL_MODE_USE_DL) {
         u32 currentDlCull = rsp.geometry_mode & G_CULL_BOTH;
@@ -1324,6 +1343,16 @@ static void OPTIMIZE_O3 gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t 
                 break;
         }
     }
+
+    const bool worldGeometry = (v1->world_geometry && v2->world_geometry && v3->world_geometry);
+    if (sTriStateDirty || (worldGeometry != sTriWorldGeometry)) {
+        gfx_sp_tri_update_state(worldGeometry);
+    }
+    gfx_sp_tri_emit(v1, v2, v3);
+}
+
+static void gfx_sp_tri_update_state(bool worldGeometry) {
+    const bool isRt64Active = sRt64Active;
 
     bool depth_test = (rsp.geometry_mode & G_ZBUFFER) == G_ZBUFFER;
     if (depth_test != sRenderingState.depth_test) {
@@ -1463,7 +1492,7 @@ static void OPTIMIZE_O3 gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t 
     cm->use_fog        = (rdp.other_mode_l  >> 30)                       == G_BL_CLR_FOG;
     cm->light_map      = (rsp.geometry_mode & G_LIGHT_MAP_EXT)           == G_LIGHT_MAP_EXT;
     cm->tex_persp      = (rdp.other_mode_h  & G_TP_PERSP)                == G_TP_PERSP;
-    cm->world_geometry = (v1->world_geometry && v2->world_geometry && v3->world_geometry);
+    cm->world_geometry = worldGeometry;
     cm->geometry_mode  = rsp.geometry_mode; // pass in all the bits for shaders to mess with
 
     if (cm->texture_edge) {
@@ -1506,14 +1535,12 @@ static void OPTIMIZE_O3 gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t 
         gfx_rt64_set_material_display_list(sMaterialDisplayList);
         sRenderingState.materialDisplayList = sMaterialDisplayList;
     }
-    uint8_t num_inputs;
-    bool used_textures[MAX_TEXTURES];
-    gfx_rapi->shader_get_info(prg, &num_inputs, used_textures);
-    const bool fullVertexLayout = isRt64Active &&
+    gfx_rapi->shader_get_info(prg, &sTriNumInputs, sTriUsedTextures);
+    sTriFullVertexLayout = isRt64Active &&
                                     gfx_rt64_shader_uses_full_vertex_layout(prg);
 
     for (int32_t i = 0; i < MAX_TEXTURES; i++) {
-        if (used_textures[i]) {
+        if (sTriUsedTextures[i]) {
             if (rdp.textures_changed[i]) {
                 gfx_flush();
                 import_texture(i);
@@ -1533,35 +1560,50 @@ static void OPTIMIZE_O3 gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t 
         }
     }
 
-    if (isRt64Active && !(fullVertexLayout && sSceneState.isOrtho)) {
-        const bool isOrtho = sSceneState.isOrtho;
-        const bool useTexture = used_textures[0] || used_textures[1];
-        struct TextureTileTransform tex = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        if (useTexture) {
-            tex = gfx_texture_tile_transform();
+    if (isRt64Active) {
+        sTriUseTexture = sTriUsedTextures[0] || sTriUsedTextures[1];
+        sTriTex = (struct TextureTileTransform) { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        if (sTriUseTexture) {
+            sTriTex = gfx_texture_tile_transform();
         }
 
-        enum { VTX_COLOR_CONST = 0, VTX_COLOR_SHADE, VTX_COLOR_SHADEA, VTX_COLOR_LOD };
         static const struct RGBA sZeroColor = { 0, 0, 0, 0 };
-        struct RGBA primAlpha, envAlpha;
-        memset(&primAlpha, rdp.prim_color.a, sizeof(primAlpha));
-        memset(&envAlpha, rdp.env_color.a, sizeof(envAlpha));
-        u8 inputSource[CC_MAX_INPUTS];
-        const struct RGBA *inputConstant[CC_MAX_INPUTS];
-        for (s32 j = 0; j < num_inputs; j++) {
-            inputSource[j] = VTX_COLOR_CONST;
-            inputConstant[j] = &sZeroColor;
+        memset(&sTriPrimAlpha, rdp.prim_color.a, sizeof(sTriPrimAlpha));
+        memset(&sTriEnvAlpha, rdp.env_color.a, sizeof(sTriEnvAlpha));
+        for (s32 j = 0; j < sTriNumInputs; j++) {
+            sTriInputSource[j] = VTX_COLOR_CONST;
+            sTriInputConstant[j] = &sZeroColor;
             switch (comb->shader_input_mapping[j]) {
-                case CCS_PRIM:   inputConstant[j] = &rdp.prim_color; break;
-                case CCS_ENV:    inputConstant[j] = &rdp.env_color; break;
-                case CCS_PRIMA:  inputConstant[j] = &primAlpha; break;
-                case CCS_ENVA:   inputConstant[j] = &envAlpha; break;
-                case CCS_SHADE:  inputSource[j] = VTX_COLOR_SHADE; break;
-                case CCS_SHADEA: inputSource[j] = VTX_COLOR_SHADEA; break;
-                case CCS_LOD:    inputSource[j] = VTX_COLOR_LOD; break;
+                case CCS_PRIM:   sTriInputConstant[j] = &rdp.prim_color; break;
+                case CCS_ENV:    sTriInputConstant[j] = &rdp.env_color; break;
+                case CCS_PRIMA:  sTriInputConstant[j] = &sTriPrimAlpha; break;
+                case CCS_ENVA:   sTriInputConstant[j] = &sTriEnvAlpha; break;
+                case CCS_SHADE:  sTriInputSource[j] = VTX_COLOR_SHADE; break;
+                case CCS_SHADEA: sTriInputSource[j] = VTX_COLOR_SHADEA; break;
+                case CCS_LOD:    sTriInputSource[j] = VTX_COLOR_LOD; break;
                 default: break;
             }
         }
+    }
+
+    sTriComb = comb;
+    sTriWorldGeometry = worldGeometry;
+    sTriStateDirty = false;
+}
+
+static void OPTIMIZE_O3 gfx_sp_tri_emit(struct GfxVertex *v1, struct GfxVertex *v2, struct GfxVertex *v3) {
+    struct GfxVertex *v_arr[3] = { v1, v2, v3 };
+    const bool isRt64Active = sRt64Active;
+    struct ColorCombiner *comb = sTriComb;
+    struct CombineMode *cm = &comb->cm;
+    const uint8_t num_inputs = sTriNumInputs;
+
+    if (isRt64Active && !(sTriFullVertexLayout && sSceneState.isOrtho)) {
+        const bool isOrtho = sSceneState.isOrtho;
+        const bool useTexture = sTriUseTexture;
+        const struct TextureTileTransform tex = sTriTex;
+        const u8 *inputSource = sTriInputSource;
+        const struct RGBA *const *inputConstant = sTriInputConstant;
 
         for (s32 i = 0; i < 3; i++) {
             struct GfxVertex *v = v_arr[i];
@@ -2157,6 +2199,7 @@ static void gfx_draw_rectangle(int32_t ulx, int32_t uly, int32_t lrx, int32_t lr
     rdp.viewport = default_viewport;
     rdp.viewport_or_scissor_changed = true;
     rsp.geometry_mode = 0;
+    sTriStateDirty = true;
 
     gfx_sp_tri1(MAX_VERTICES + 0, MAX_VERTICES + 1, MAX_VERTICES + 3);
     gfx_sp_tri1(MAX_VERTICES + 1, MAX_VERTICES + 2, MAX_VERTICES + 3);
@@ -2178,6 +2221,7 @@ static void gfx_draw_rectangle(int32_t ulx, int32_t uly, int32_t lrx, int32_t lr
     if (cycle_type == G_CYC_COPY) {
         rdp.other_mode_h = saved_other_mode_h;
     }
+    sTriStateDirty = true;
 }
 
 static void gfx_draw_fullscreen_quad() {
@@ -2339,12 +2383,20 @@ static inline void *seg_addr(uintptr_t w1) {
 
 static void OPTIMIZE_O3 gfx_run_dl(Gfx* cmd) {
     if (!cmd) { return; }
+    sTriStateDirty = true;
 
     const Gfx *callerDisplayList = sCurrentDisplayList;
     sCurrentDisplayList = cmd;
 
     for (;;) {
         uint32_t opcode = cmd->words.w0 >> 24;
+        if (opcode != G_VTX && opcode != (uint8_t)G_TRI1
+#if defined(F3DEX_GBI) || defined(F3DLP_GBI)
+            && opcode != (uint8_t)G_TRI2
+#endif
+            ) {
+            sTriStateDirty = true;
+        }
 
         switch (opcode) {
             // RSP commands:
